@@ -148,7 +148,7 @@ func Run(api model.AppAPI, onReady func()) error {
 			TitleBarHeight:       titleBarHeight,
 			HideWindowButtons:    runtime.GOOS == "linux",
 			TrafficLightPosition: &mygo.Point{X: 16, Y: 22},
-			BackgroundColor:      WindowBgHex(initialDark),
+			BackgroundColor:      platformWindowBgHex(initialDark),
 			StateKey:             "tailchat-zen-v1",
 			Content:              mygoui.View(app.View),
 		})
@@ -164,7 +164,7 @@ func Run(api model.AppAPI, onReady func()) error {
 			if mygo.Theme.Source() != src {
 				mygo.Theme.SetSource(src)
 			}
-			_ = w.SetBackgroundColor(WindowBgHex(dark))
+			_ = w.SetBackgroundColor(platformWindowBgHex(dark))
 			if dark {
 				w.SetWindowButtonsTheme(mygo.ThemeDark)
 				if !isDesktopPlatform() {
@@ -197,7 +197,7 @@ func Run(api model.AppAPI, onReady func()) error {
 						sysDark := mygo.Theme.IsDark()
 						app.SetSystemDark(sysDark)
 						effDark := ResolveDarkMode(pref, sysDark)
-						_ = w.SetBackgroundColor(WindowBgHex(effDark))
+						_ = w.SetBackgroundColor(platformWindowBgHex(effDark))
 						if effDark {
 							w.SetWindowButtonsTheme(mygo.ThemeDark)
 							if !isDesktopPlatform() {
@@ -212,7 +212,7 @@ func Run(api model.AppAPI, onReady func()) error {
 					})
 					return
 				}
-				_ = w.SetBackgroundColor(WindowBgHex(dark))
+				_ = w.SetBackgroundColor(platformWindowBgHex(dark))
 				if dark {
 					w.SetWindowButtonsTheme(mygo.ThemeDark)
 					if !isDesktopPlatform() {
@@ -381,6 +381,16 @@ func Run(api model.AppAPI, onReady func()) error {
 
 func isDesktopPlatform() bool {
 	return runtime.GOOS != "ios" && runtime.GOOS != "android"
+}
+
+func platformWindowBgHex(dark bool) string {
+	if !isDesktopPlatform() {
+		if dark {
+			return "#06070A"
+		}
+		return "#F4F5F7"
+	}
+	return WindowBgHex(dark)
 }
 
 func buildTrayMenu(loc Locale, onToggle func(), onQuickPair func()) *mygo.Menu {

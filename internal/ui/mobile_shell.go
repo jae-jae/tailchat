@@ -26,12 +26,19 @@ type mobileZoomKey struct {
 // renderMobileView renders the full-bleed mobile shell with platform-adaptive floating chrome.
 func (a *App) renderMobileView(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) {
 	top, right, bottom, left := c.SafeArea()
+	winW, winH := c.Size()
 	keyboardOpen := bottom > mobileKeyboardAtLeast
 	sideInset := max(float32(14), max(left, right))
 	ms := mobileTR(snap.Locale)
 
+	// Position at physical (0, 0) spanning the full window so our full-bleed canvas
+	// and scroll-edge effects extend edge-to-edge behind the status bar and home
+	// indicator, while floating bars apply each SafeArea inset exactly once.
 	mygoui.Box(c).
-		Fill().
+		Absolute().
+		Top(0).
+		Left(0).
+		Size(winW, winH).
 		Background(a.mobileChromeCanvasBg(p)).
 		Children(func() {
 			// Active tab content fills the full bleed canvas behind floating top/bottom chrome.

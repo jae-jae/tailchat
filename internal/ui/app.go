@@ -14,6 +14,7 @@ import (
 	mygoui "github.com/egoist/mygo/ui"
 
 	"tailchat/internal/model"
+	"tailchat/plugins/mobilebridge"
 )
 
 const timeChipGapMs = 10 * 60 * 1000 // 10 minutes between timeline time separator pills
@@ -130,7 +131,8 @@ func NewApp(state *State) *App {
 		state:    state,
 		media:    NewMediaCache(nil),
 		audio:    NewAudioController(nil),
-		runAsync: func(fn func()) { go fn() },
+		runAsync:   func(fn func()) { go fn() },
+		scanQRCode: mobilebridge.ScanQRCode,
 	}
 	a.openFileDialog = func() ([]string, error) {
 		return mygo.Dialog.Open(mygo.OpenDialogOptions{
