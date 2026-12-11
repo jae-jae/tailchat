@@ -217,6 +217,117 @@ func TestMobileAutoLocaleFallbackEnglish(t *testing.T) {
 	}
 }
 
+func TestMobileKeyboardDismissClearsComposerFocus(t *testing.T) {
+	app, _, tester := newMobileTestApp(t, MobileStyleIOSGlass, true)
+
+	// Focus the bottom composer and open the software keyboard (bottom inset > 120).
+	if err := tester.Click("输入消息"); err != nil {
+		t.Fatalf("focus mobile composer: %v", err)
+	}
+	tester.SetInsets(59, 0, 336, 0)
+	tester.Frame()
+	if app.mobile.focusedField != "composer" {
+		t.Fatalf("focusedField = %q, want %q while keyboard open", app.mobile.focusedField, "composer")
+	}
+
+	// Simulate iOS keyboardWillHide dropping bottom inset back to home indicator (34pt).
+	tester.SetInsets(59, 0, 34, 0)
+	tester.Frame()
+	if app.mobile.focusedField != "" {
+		t.Fatalf("focusedField = %q, want empty after keyboard hides so iOS does not reopen keyboard", app.mobile.focusedField)
+	}
+}
+
+func TestMobileSwipeBackGestureReturnsToTransfer(t *testing.T) {
+	app, _, tester := newMobileTestApp(t, MobileStyleIOSGlass, true)
+
+	// Open Devices screen via top-right capsule.
+	if err := tester.Click("设备"); err != nil {
+		t.Fatalf("open Devices: %v", err)
+	}
+	tester.Frame()
+	if app.mobile.activeTab != mobileTabDevices {
+		t.Fatalf("activeTab = %d, want %d", app.mobile.activeTab, mobileTabDevices)
+	}
+
+	// Drag horizontally right past the 28% threshold and release to trigger spring swipe-back.
+	tester.Press(24, 420)
+	tester.Frame()
+	tester.Move(90, 420)
+	tester.Frame()
+	tester.Move(220, 420)
+	tester.Frame()
+	tester.Release(220, 420)
+	for range 8 {
+		tester.Advance(100 * time.Millisecond)
+		tester.Frame()
+	}
+
+	if app.mobile.activeTab != mobileTabTransfer {
+		t.Fatalf("expected rightward swipe-back to return to Transfer tab, got activeTab=%d (offset=%.1f)", app.mobile.activeTab, app.mobile.swipeBackOffset.X)
+	}
+}
+
+func TestMobileSettingsDeviceNameEditAndLinks(t *testing.T) {
+	app, api, tester := newMobileTestApp(t, MobileStyleIOSGlass, true)
+	var openedURLs []string
+	app.openExternalURL = func(raw string) error {
+		openedURLs = append(openedURLs, raw)
+		return nil
+	}
+
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("open Settings: %v", err)
+	}
+	tester.Frame()
+
+	// Rename device inline inside Hero card.
+	if err := tester.Click("修改设备名称"); err != nil {
+		t.Fatalf("click Rename Device button: %v", err)
+	}
+	tester.Frame()
+	if !app.mobile.editingDeviceName {
+		t.Fatalf("expected inline device name editor to open")
+	}
+	app.settingsDraft.DeviceName = "My iPhone 17 Pro"
+	tester.Frame()
+	if err := tester.Click("保存"); err != nil {
+		t.Fatalf("click Save device name: %v", err)
+	}
+	tester.Frame()
+
+	api.mu.Lock()
+	gotCfgName := api.config.DeviceName
+	api.mu.Unlock()
+	if gotCfgName != "My iPhone 17 Pro" {
+		t.Fatalf("saved DeviceName = %q, want %q", gotCfgName, "My iPhone 17 Pro")
+	}
+	if app.mobile.editingDeviceName {
+		t.Fatalf("expected inline device name editor to collapse after save")
+	}
+
+	// Verify Homepage, GitHub Repo, and GitHub Issues links all open the expected URLs.
+	for _, label := range []string{"项目主页", "GitHub 仓库", "问题反馈"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatalf("click %s link: %v", label, err)
+		}
+		tester.Frame()
+	}
+	wantURLs := []string{
+		"https://tailchat.1team.top",
+		"https://github.com/jae-jae/tailchat",
+		"https://github.com/jae-jae/tailchat/issues",
+	}
+	if len(openedURLs) != len(wantURLs) {
+		t.Fatalf("openedURLs = %v, want %v", openedURLs, wantURLs)
+	}
+	for i := range wantURLs {
+		if openedURLs[i] != wantURLs[i] {
+			t.Fatalf("openedURLs[%d] = %q, want %q", i, openedURLs[i], wantURLs[i])
+		}
+	}
+}
+
 func TestMobileRenderAuditSnapshotsOptional(t *testing.T) {
 	outDir := os.Getenv("TAILCHAT_MOBILE_SHOTS_DIR")
 	if outDir == "" {

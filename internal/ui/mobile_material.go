@@ -107,8 +107,8 @@ func (a *App) renderMobileScrollEdge(c *mygoui.Context, p *zenPalette, top bool,
 		Angle: angle,
 		Stops: []mygoui.GradientStop{
 			{At: 0.00, Color: bg},
-			{At: 0.56, Color: bg.Alpha(0.92)},
-			{At: 0.82, Color: bg.Alpha(0.55)},
+			{At: 0.72, Color: bg.Alpha(0.96)},
+			{At: 0.88, Color: bg.Alpha(0.58)},
 			{At: 1.00, Color: bg.Alpha(0)},
 		},
 	})

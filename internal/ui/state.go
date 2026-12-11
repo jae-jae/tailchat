@@ -904,13 +904,19 @@ func (s *State) ApplySettings(ctx context.Context, cfg model.AppConfig, hotSwitc
 		}
 	}
 	newCfg := s.api.Config()
+	newID := s.api.Identity()
+	newDevs, devErr := s.api.ListDevices(false)
 	localDirect := s.fetchLocalDirectAddrs()
 	s.mu.Lock()
 	s.config = newCfg.Clone()
+	s.identity = newID
+	if devErr == nil {
+		s.devices = newDevs
+	}
 	s.localDirectAddrs = localDirect
 	s.mu.Unlock()
 	s.notifyConfigChanged(newCfg.Clone())
-	t := tr(ResolveLocale(newCfg.Language))
+	t := tr(resolvedAppLocale(newCfg.Language))
 	if hotSwitchDERP {
 		s.SetToast(t.ToastDERPSwitched, false)
 	} else {

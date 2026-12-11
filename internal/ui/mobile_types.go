@@ -45,10 +45,16 @@ type mobileState struct {
 
 	clearSheetOpen bool
 
-	refreshState mygoui.RefreshState
-	scrollState  mygoui.ScrollState
-	scrolledInit bool
-	lastTailID   string
+	refreshState    mygoui.RefreshState
+	scrollState     mygoui.ScrollState
+	scrolledInit    bool
+	lastTailID      string
+	focusedField    string
+	wasKeyboardOpen bool
+
+	// Interactive horizontal swipe-back state for secondary mobile screens (Devices / Settings).
+	swipeBackOffset mygoui.Point
+	swipeBackTab    int
 
 	// Async QR scan result handoff (protected by App.asyncMu).
 	scanning        bool
@@ -57,8 +63,9 @@ type mobileState struct {
 	pendingScanErr  string
 	pendingScanFall bool // true when native scanner is unavailable -> open Paste tab
 
-	// Mobile settings draft initialization tracking.
+	// Mobile settings draft & inline device-name editor state.
 	settingsDraftReady bool
+	editingDeviceName  bool
 }
 
 // SetMobileStyle overrides the runtime mobile/desktop presentation mode (used by tests & previews).
@@ -234,6 +241,11 @@ type mobileStrings struct {
 	Network           string
 	DataSection       string
 	About             string
+	EditDeviceName    string
+	DeviceNameHint    string
+	ProjectHomepage   string
+	GitHubRepo        string
+	IssueFeedback     string
 	AutoLANDirect     string
 	AutoLANDirectSub  string
 	CustomDERPSubOff  string
@@ -280,7 +292,12 @@ func mobileTR(loc Locale) mobileStrings {
 			Appearance:       "外观",
 			Network:          "网络与传输",
 			DataSection:      "数据与存储",
-			About:            "关于",
+			About:            "关于与反馈",
+			EditDeviceName:   "修改设备名称",
+			DeviceNameHint:   "输入当前设备名称",
+			ProjectHomepage:  "项目主页",
+			GitHubRepo:       "GitHub 仓库",
+			IssueFeedback:    "问题反馈",
 			AutoLANDirect:    "局域网优先直连",
 			AutoLANDirectSub: "同一局域网下直连，传输更快",
 			CustomDERPSubOff: "使用默认中继节点",
@@ -325,7 +342,12 @@ func mobileTR(loc Locale) mobileStrings {
 		Appearance:       "Appearance",
 		Network:          "Network & Transfer",
 		DataSection:      "Data & Storage",
-		About:            "About",
+		About:            "About & Feedback",
+		EditDeviceName:   "Rename Device",
+		DeviceNameHint:   "Enter device name",
+		ProjectHomepage:  "Project Homepage",
+		GitHubRepo:       "GitHub Repository",
+		IssueFeedback:    "Report an Issue",
 		AutoLANDirect:    "Prefer LAN Direct",
 		AutoLANDirectSub: "Faster direct transfer on the same LAN",
 		CustomDERPSubOff: "Using default relay nodes",

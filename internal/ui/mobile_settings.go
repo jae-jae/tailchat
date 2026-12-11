@@ -11,11 +11,21 @@ import (
 	"tailchat/internal/updater"
 )
 
+const (
+	tailchatHomepageURL = "https://tailchat.1team.top"
+	tailchatIssuesURL   = "https://github.com/jae-jae/tailchat/issues"
+)
+
 var (
-	mobileIconThemeAuto = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 8l5-3"/><path d="M12 13l6-3.5"/><path d="M12 18l5-3"/></svg>`))
-	mobileIconThemeSun  = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`))
-	mobileIconThemeMoon = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`))
-	mobileIconWifi      = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></svg>`))
+	mobileIconThemeAuto    = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 8l5-3"/><path d="M12 13l6-3.5"/><path d="M12 18l5-3"/></svg>`))
+	mobileIconThemeSun     = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`))
+	mobileIconThemeMoon    = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`))
+	mobileIconWifi         = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></svg>`))
+	mobileIconPencil       = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>`))
+	mobileIconGlobe        = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>`))
+	mobileIconGitRepo      = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>`))
+	mobileIconBugFeedback  = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v4"/><path d="M12 15h.01"/></svg>`))
+	mobileIconExternalLink = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`))
 )
 
 type mobileSettingsSyncKey struct{ app *App }
@@ -29,6 +39,9 @@ func (a *App) syncMobileSettingsDraft(c *mygoui.Context, snap ViewSnapshot) {
 	st := mygoui.Local(c.Root(), mobileSettingsSyncKey{a}, func() mobileSettingsSyncState { return mobileSettingsSyncState{} })
 	if !a.mobile.settingsDraftReady {
 		a.settingsDraft = NewSettingsDraft(snap.Config)
+		if strings.TrimSpace(a.settingsDraft.DeviceName) == "" {
+			a.settingsDraft.DeviceName = strings.TrimSpace(snap.Identity.DeviceName)
+		}
 		a.mobile.settingsDraftReady = true
 		a.settingsErr = ""
 		st.ready = true
@@ -45,6 +58,9 @@ func (a *App) syncMobileSettingsDraft(c *mygoui.Context, snap ViewSnapshot) {
 	}
 
 	fresh := NewSettingsDraft(snap.Config)
+	if strings.TrimSpace(snap.Config.DeviceName) != strings.TrimSpace(st.lastCfg.DeviceName) && !a.mobile.editingDeviceName {
+		a.settingsDraft.DeviceName = fresh.DeviceName
+	}
 	if model.NormalizeTheme(snap.Config.Theme) != model.NormalizeTheme(st.lastCfg.Theme) {
 		a.settingsDraft.ThemeIdx = fresh.ThemeIdx
 	}
@@ -79,8 +95,8 @@ func (a *App) renderMobileSettingsTab(c *mygoui.Context, snap ViewSnapshot, p *z
 			Padding(topPad, 18+right, bottomPad, 18+left).
 			Gap(20).
 			Children(func() {
-				// 1. TailChat Device & Identity Hero Card
-				a.renderMobileSettingsHero(c, snap, p, mt)
+				// 1. TailChat Device & Identity Hero Card (with inline Device Name rename)
+				a.renderMobileSettingsHero(c, snap, p, t, mt)
 
 				// 2. Appearance (Tactile 3-Tile Selector — no manual language switcher; auto OS locale with EN fallback)
 				mygoui.Column(c).FillWidth().Gap(8).Children(func() {
@@ -100,7 +116,13 @@ func (a *App) renderMobileSettingsTab(c *mygoui.Context, snap ViewSnapshot, p *z
 					a.renderMobileDataSettingsCard(c, p, mt)
 				})
 
-				// 5. Minimalist Brand Footer
+				// 5. About & Feedback (Project Homepage, GitHub Repo, GitHub Issues)
+				mygoui.Column(c).FillWidth().Gap(8).Children(func() {
+					a.renderMobileSettingsSectionLabel(c, p, mt.About)
+					a.renderMobileAboutLinksCard(c, p, mt)
+				})
+
+				// 6. Minimalist Brand Footer
 				mygoui.Row(c).
 					FillWidth().
 					Padding(4, 0, 8, 0).
@@ -138,15 +160,15 @@ func (a *App) renderMobileSettingsSectionLabel(c *mygoui.Context, p *zenPalette,
 		Padding(0, 6, 0, 6)
 }
 
-func (a *App) renderMobileSettingsHero(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, mt mobileStrings) {
+func (a *App) renderMobileSettingsHero(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, t uiStrings, mt mobileStrings) {
 	ver := strings.TrimSpace(snap.Update.CurrentVersion)
 	if ver == "" {
 		ver = updater.FallbackVersion
 	}
 
-	deviceName := strings.TrimSpace(snap.Identity.DeviceName)
+	deviceName := strings.TrimSpace(snap.Config.DeviceName)
 	if deviceName == "" {
-		deviceName = strings.TrimSpace(snap.Config.DeviceName)
+		deviceName = strings.TrimSpace(snap.Identity.DeviceName)
 	}
 	if deviceName == "" {
 		deviceName = shortID(snap.Identity.DeviceID)
@@ -164,70 +186,160 @@ func (a *App) renderMobileSettingsHero(c *mygoui.Context, snap ViewSnapshot, p *
 		}
 	}
 
-	mygoui.Row(c.Key("mobile-settings-hero")).
+	mygoui.Column(c.Key("mobile-settings-hero")).
 		FillWidth().
-		Padding(16, 16).
-		Gap(14).
 		Radius(22).
 		Background(p.Surface).
 		Border(1, p.Border).
-		AlignItems(mygoui.Center).
+		Clip().
 		Children(func() {
-			if iconSrc := a.appIcon(); iconSrc != nil {
-				mygoui.Row(c).
-					Size(52, 52).
-					Radius(14).
-					Border(1, p.Border).
-					Clip().
-					Shrink(0).
-					Children(func() {
-						mygoui.Image(c, iconSrc).Size(52, 52).Fit(mygoui.Cover)
-					})
-			}
+			mygoui.Row(c).
+				FillWidth().
+				Padding(16, 16).
+				Gap(14).
+				AlignItems(mygoui.Center).
+				Children(func() {
+					if iconSrc := a.appIcon(); iconSrc != nil {
+						mygoui.Row(c).
+							Size(52, 52).
+							Radius(14).
+							Border(1, p.Border).
+							Clip().
+							Shrink(0).
+							Children(func() {
+								mygoui.Image(c, iconSrc).Size(52, 52).Fit(mygoui.Cover)
+							})
+					}
 
-			mygoui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
-				mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).Children(func() {
-					mygoui.Text(c, "TailChat").
-						FontSize(17).
-						Bold().
-						TextColor(p.Ink).
-						NoWrap()
-					mygoui.Row(c).
-						Padding(2, 8).
-						Radius(99).
-						Background(p.SurfaceSubtle).
-						Border(1, p.Border).
-						AlignItems(mygoui.Center).
-						Shrink(0).
-						Children(func() {
-							mygoui.Text(c, "v"+ver).
-								FontSize(11).
+					mygoui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
+						mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).Children(func() {
+							mygoui.Text(c, "TailChat").
+								FontSize(17).
+								Bold().
+								TextColor(p.Ink).
+								NoWrap()
+							mygoui.Row(c).
+								Padding(2, 8).
+								Radius(99).
+								Background(p.SurfaceSubtle).
+								Border(1, p.Border).
+								AlignItems(mygoui.Center).
+								Shrink(0).
+								Children(func() {
+									mygoui.Text(c, "v"+ver).
+										FontSize(11).
+										FontWeight(600).
+										TextColor(p.InkSecondary).
+										NoWrap()
+								})
+						})
+
+						mygoui.Row(c).Gap(6).AlignItems(mygoui.Center).MinWidth(0).Children(func() {
+							if deviceName != "" {
+								mygoui.Text(c, deviceName).
+									FontSize(13).
+									TextColor(p.InkSecondary).
+									SingleLine().
+									Shrink(1)
+								mygoui.Text(c, "·").
+									FontSize(13).
+									TextColor(p.InkMuted).
+									NoWrap()
+							}
+							mygoui.Box(c).Size(7, 7).Radius(99).Background(dotColor).Shrink(0)
+							mygoui.Text(c, statusText).
+								FontSize(12.5).
 								FontWeight(600).
-								TextColor(p.InkSecondary).
+								TextColor(statusColor).
 								NoWrap()
 						})
+					})
+
+					// Inline rename trigger button.
+					editBtn := mygoui.ButtonBase(c.Key("mobile-btn-edit-device-name"))
+					editBg := p.SurfaceSubtle
+					editFg := p.InkSecondary
+					if a.mobile.editingDeviceName {
+						editBg = p.AccentSoft
+						editFg = p.Accent
+					} else if editBtn.Pressed() {
+						editBg = p.InputFill
+						editFg = p.Ink
+					}
+					editBtn.Size(34, 34).
+						Radius(11).
+						Background(editBg).
+						Border(1, p.Border).
+						Justify(mygoui.Center).
+						AlignItems(mygoui.Center).
+						Shrink(0).
+						Cursor(mygoui.CursorPointer).
+						Label(mt.EditDeviceName).
+						Children(func() {
+							mygoui.Icon(c, mobileIconPencil).Size(15, 15).TextColor(editFg)
+						})
+					if editBtn.Clicked() {
+						a.mobile.editingDeviceName = !a.mobile.editingDeviceName
+						if a.mobile.editingDeviceName {
+							a.settingsDraft.DeviceName = deviceName
+						}
+					}
 				})
 
-				mygoui.Row(c).Gap(6).AlignItems(mygoui.Center).MinWidth(0).Children(func() {
-					if deviceName != "" {
-						mygoui.Text(c, deviceName).
-							FontSize(13).
-							TextColor(p.InkSecondary).
-							SingleLine().
-							Shrink(1)
-						mygoui.Text(c, "·").
-							FontSize(13).
-							TextColor(p.InkMuted).
-							NoWrap()
-					}
-					mygoui.Box(c).Size(7, 7).Radius(99).Background(dotColor).Shrink(0)
-					mygoui.Text(c, statusText).
-						FontSize(12.5).
-						FontWeight(600).
-						TextColor(statusColor).
-						NoWrap()
-				})
-			})
+			if a.mobile.editingDeviceName {
+				mygoui.Box(c).Height(1).FillWidth().Background(p.Border)
+				mygoui.Column(c).
+					FillWidth().
+					Padding(12, 16, 14, 16).
+					Gap(8).
+					Background(p.SurfaceSubtle).
+					Children(func() {
+						mygoui.Text(c, t.DeviceName).
+							FontSize(12).
+							FontWeight(600).
+							TextColor(p.InkSecondary)
+
+						var nameIn mygoui.Element
+						var saveClicked bool
+						mygoui.Row(c).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
+							mygoui.Row(c).
+								Grow(1).
+								MinWidth(0).
+								Radius(12).
+								Background(p.InputFill).
+								Border(1, p.BorderStrong).
+								Padding(9, 12).
+								AlignItems(mygoui.Center).
+								Children(func() {
+									nameIn = mygoui.TextInputBase(c.Key("mobile-set-device-name"), &a.settingsDraft.DeviceName).
+										Placeholder(mt.DeviceNameHint).
+										Label(t.DeviceName).
+										FocusBind(&a.mobile.focusedField, "device-name").
+										FillWidth().
+										FontSize(14).
+										TextColor(p.Ink)
+								})
+
+							canSave := strings.TrimSpace(a.settingsDraft.DeviceName) != "" && !a.settingsSaving
+							saveBtn := mobileSaveBtn(c, "mobile-btn-save-device-name", mt.Save, !canSave)
+							saveClicked = saveBtn.Clicked() && canSave
+						})
+
+						if (saveClicked || nameIn.Submitted()) && !a.settingsSaving {
+							trimmed := strings.TrimSpace(a.settingsDraft.DeviceName)
+							if trimmed != "" {
+								a.settingsDraft.DeviceName = trimmed
+								cfg := snap.Config.Clone()
+								cfg.DeviceName = trimmed
+								if !isDesktopPlatform() {
+									cfg.Language = model.LanguageAuto
+								}
+								a.applySettingsAsync(cfg, false)
+								a.mobile.editingDeviceName = false
+							}
+						}
+					})
+			}
 		})
 }
 
@@ -459,6 +571,7 @@ func (a *App) renderMobileNetworkSettingsCard(
 								derpIn = mygoui.TextInputBase(c.Key("mobile-set-derp-input"), inputPtr).
 									Placeholder(placeholder).
 									Label(inputLabel).
+									FocusBind(&a.mobile.focusedField, "derp").
 									FillWidth().
 									FontSize(13.5).
 									TextColor(p.Ink)
@@ -531,6 +644,100 @@ func (a *App) renderMobileDataSettingsCard(c *mygoui.Context, p *zenPalette, mt 
 				a.mobile.clearSheetOpen = true
 			}
 		})
+}
+
+func (a *App) renderMobileAboutLinksCard(c *mygoui.Context, p *zenPalette, mt mobileStrings) {
+	links := [3]struct {
+		key      string
+		title    string
+		subtitle string
+		url      string
+		icon     *mygoui.SVG
+		badgeBg  mygoui.Color
+		badgeFg  mygoui.Color
+	}{
+		{
+			key:      "mobile-link-homepage",
+			title:    mt.ProjectHomepage,
+			subtitle: "tailchat.1team.top",
+			url:      tailchatHomepageURL,
+			icon:     mobileIconGlobe,
+			badgeBg:  p.AccentSoft,
+			badgeFg:  p.Accent,
+		},
+		{
+			key:      "mobile-link-github",
+			title:    mt.GitHubRepo,
+			subtitle: "github.com/jae-jae/tailchat",
+			url:      tailchatGitHubURL,
+			icon:     mobileIconGitRepo,
+			badgeBg:  p.TimeChipBg,
+			badgeFg:  p.Ink,
+		},
+		{
+			key:      "mobile-link-issues",
+			title:    mt.IssueFeedback,
+			subtitle: "github.com/jae-jae/tailchat/issues",
+			url:      tailchatIssuesURL,
+			icon:     mobileIconBugFeedback,
+			badgeBg:  p.DERPSoft,
+			badgeFg:  p.DERPText,
+		},
+	}
+
+	mygoui.Column(c.Key("mobile-settings-links")).
+		FillWidth().
+		Radius(22).
+		Background(p.Surface).
+		Border(1, p.Border).
+		Clip().
+		Dividers(1, p.Border).
+		Children(func() {
+			for _, item := range links {
+				row := mygoui.ButtonBase(c.Key(item.key))
+				rowBg := mygoui.RGBA(0, 0, 0, 0)
+				if row.Pressed() {
+					rowBg = p.InputFill
+				} else if row.Hovered() {
+					rowBg = p.SurfaceHover
+				}
+				row.FillWidth().
+					MinHeight(60).
+					Padding(12, 16).
+					Gap(12).
+					Background(rowBg).
+					AlignItems(mygoui.Center).
+					Cursor(mygoui.CursorPointer).
+					Label(item.title).
+					Children(func() {
+						a.renderMobileSettingsIconBadge(c, item.icon, item.badgeBg, item.badgeFg)
+						mygoui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							mygoui.Text(c, item.title).
+								FontSize(14.5).
+								FontWeight(550).
+								TextColor(p.Ink).
+								SingleLine()
+							mygoui.Text(c, item.subtitle).
+								FontSize(12).
+								TextColor(p.InkSecondary).
+								SingleLine()
+						})
+						mygoui.Icon(c, mobileIconExternalLink).Size(15, 15).TextColor(p.InkMuted).Shrink(0)
+					})
+				if row.Clicked() {
+					a.openURLWithFallback(item.url)
+				}
+			}
+		})
+}
+
+func (a *App) openURLWithFallback(rawURL string) {
+	if a.openExternalURL == nil {
+		return
+	}
+	if err := a.openExternalURL(rawURL); err != nil {
+		a.state.SetToast(err.Error(), true)
+	}
 }
 
 func (a *App) renderMobileSettingsIconBadge(c *mygoui.Context, svg *mygoui.SVG, bg, fg mygoui.Color) {

@@ -42,6 +42,18 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 	sideInset := max(float32(14), max(left, right))
 	ms := mobileTR(snap.Locale)
 
+	// CRITICAL iOS keyboard dismiss fix:
+	// MyGo's EventTextInputEnded intentionally keeps rt.focused set when UIKit resigns the
+	// software keyboard. When keyboardWillHide lowers SafeArea.bottom, the bottom composer's
+	// Y coordinate shifts downward, causing syncText() to re-send SetTextInput{Active: true}
+	// and SurfaceWindow to call becomeFirstResponder() in an infinite reopen loop!
+	// Clearing our FocusBind field on the keyboardOpen true->false transition resets rt.focused
+	// to 0 in that same frame so SetTextInput sends Active: false and the keyboard stays hidden.
+	if a.mobile.wasKeyboardOpen && !keyboardOpen {
+		a.mobile.focusedField = ""
+	}
+	a.mobile.wasKeyboardOpen = keyboardOpen
+
 	// Hardware back / Escape on secondary screens returns cleanly to the Transfer stream.
 	if tab != mobileTabTransfer &&
 		!a.mobile.qrSheetOpen &&
@@ -50,7 +62,16 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 		!a.lightboxOpen &&
 		c.Shortcut(0, mygoui.KeyEscape) {
 		a.mobile.activeTab = mobileTabTransfer
+		a.mobile.swipeBackOffset = mygoui.Point{}
 		tab = mobileTabTransfer
+	}
+
+	if tab == mobileTabTransfer {
+		a.mobile.swipeBackOffset = mygoui.Point{}
+		a.mobile.swipeBackTab = mobileTabTransfer
+	} else if a.mobile.swipeBackTab != tab {
+		a.mobile.swipeBackOffset = mygoui.Point{}
+		a.mobile.swipeBackTab = tab
 	}
 
 	// Position at physical (0, 0) spanning the full window so our full-bleed canvas
@@ -63,45 +84,70 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 		Size(winW, winH).
 		Background(a.mobileChromeCanvasBg(p)).
 		Children(func() {
-			// Active screen content fills the full-bleed canvas behind floating chrome.
-			switch tab {
-			case mobileTabDevices:
-				a.renderMobileDevicesTab(c, snap, p)
-			case mobileTabSettings:
-				a.renderMobileSettingsTab(c, snap, p)
-			default:
-				a.renderMobileTransferTab(c, snap, p, ms, top, bottom, sideInset, keyboardOpen)
-			}
-
-			searchVisible := tab == mobileTabTransfer && (a.searchOpen || a.searchInput != "")
-
-			// Top progressive scroll-edge fade under status bar & nav bar so scrolling text
-			// never overlaps the clock, Dynamic Island, or top buttons.
-			topEdgeH := top + 62
-			if searchVisible {
-				topEdgeH = top + 110
-			}
-			a.renderMobileScrollEdge(c, p, true, topEdgeH)
-
-			// Subtle bottom edge fade behind composer / home indicator on Transfer screen.
 			if tab == mobileTabTransfer {
-				bottomEdgeH := max(bottom, 10) + 64
-				if keyboardOpen {
-					bottomEdgeH = bottom + 60
-				}
-				a.renderMobileScrollEdge(c, p, false, bottomEdgeH)
+				a.renderMobileTransferScreen(c, snap, p, ms, top, bottom, sideInset, keyboardOpen)
+				return
 			}
 
-			// Top navigation bar: Transfer gets Brand pill + Top-Right Action Capsule;
-			// Devices & Settings get circular glass Back orb + centered title.
-			if tab == mobileTabTransfer {
-				a.renderMobileTopBar(c, snap, p, ms, top, sideInset)
-				if searchVisible {
-					a.renderMobileSearchBar(c, snap, p, ms, top, sideInset)
+			// Interactive swipe-back reveal: render Transfer screen underneath while dragging right.
+			dragX := a.mobile.swipeBackOffset.X
+			if dragX > 0.5 {
+				a.renderMobileTransferScreen(c, snap, p, ms, top, bottom, sideInset, false)
+				progress := float32(0)
+				if winW > 0 {
+					progress = max(float32(0), min(float32(1), dragX/winW))
 				}
-				a.renderMobileComposer(c, snap, p, ms, bottom, sideInset, keyboardOpen)
-			} else {
+				scrimAlpha := (1 - progress) * 0.24
+				if scrimAlpha > 0.005 {
+					mygoui.Box(c).
+						Absolute().
+						Top(0).Left(0).Size(winW, winH).
+						Background(mygoui.RGBA(0, 0, 0, scrimAlpha)).
+						PassThrough()
+				}
+			}
+
+			subPage := mygoui.Box(c.Key("mobile-subpage-" + itoaSmall(tab))).
+				Absolute().
+				Top(0).
+				Left(0).
+				Size(winW, winH).
+				Background(a.mobileChromeCanvasBg(p))
+
+			if dragX > 0.5 {
+				subPage.Shadow(-8, 0, 24, 0, mygoui.RGBA(0, 0, 0, 0.22))
+			}
+
+			canSwipeBack := !a.mobile.qrSheetOpen && !a.mobile.actionSheetOpen && !a.mobile.clearSheetOpen && !a.lightboxOpen
+			if canSwipeBack && winW > 0 {
+				subPage.Draggable(&a.mobile.swipeBackOffset, mygoui.DraggableOptions{
+					Axis:   mygoui.Horizontal,
+					Bounds: &mygoui.Rect{X: 0, W: winW},
+					Rigid:  true,
+					Snap: func(projected mygoui.Point) mygoui.Point {
+						if projected.X >= winW*0.28 {
+							return mygoui.Point{X: winW}
+						}
+						return mygoui.Point{}
+					},
+				})
+			}
+
+			subPage.Children(func() {
+				if tab == mobileTabDevices {
+					a.renderMobileDevicesTab(c, snap, p)
+				} else {
+					a.renderMobileSettingsTab(c, snap, p)
+				}
+				a.renderMobileScrollEdge(c, p, true, top+62)
 				a.renderMobilePushTopBar(c, p, ms, tab, top, sideInset)
+			})
+
+			if canSwipeBack && winW > 0 && !subPage.Dragging() && a.mobile.swipeBackOffset.X >= winW*0.92 {
+				a.mobile.activeTab = mobileTabTransfer
+				a.mobile.swipeBackOffset = mygoui.Point{}
+				a.mobile.editingDeviceName = false
+				a.invalidate()
 			}
 		})
 
@@ -112,6 +158,36 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 	if snap.ToastText != "" {
 		a.renderToastOverlay(c, snap)
 	}
+}
+
+func (a *App) renderMobileTransferScreen(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	ms mobileStrings,
+	top, bottom, sideInset float32,
+	keyboardOpen bool,
+) {
+	a.renderMobileTransferTab(c, snap, p, ms, top, bottom, sideInset, keyboardOpen)
+
+	searchVisible := a.searchOpen || a.searchInput != ""
+	topEdgeH := top + 62
+	if searchVisible {
+		topEdgeH = top + 110
+	}
+	a.renderMobileScrollEdge(c, p, true, topEdgeH)
+
+	bottomEdgeH := max(bottom, 10) + 64
+	if keyboardOpen {
+		bottomEdgeH = bottom + 60
+	}
+	a.renderMobileScrollEdge(c, p, false, bottomEdgeH)
+
+	a.renderMobileTopBar(c, snap, p, ms, top, sideInset)
+	if searchVisible {
+		a.renderMobileSearchBar(c, snap, p, ms, top, sideInset)
+	}
+	a.renderMobileComposer(c, snap, p, ms, bottom, sideInset, keyboardOpen)
 }
 
 func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, top, sideInset float32) {
@@ -172,6 +248,7 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 					mygoui.Icon(c, iconSearch).Size(18, 18).TextColor(searchFg)
 				})
 				if searchBtn.Clicked() {
+					a.mobile.focusedField = ""
 					a.searchOpen = !a.searchOpen
 					if a.searchOpen {
 						a.focusSearchPending = true
@@ -227,6 +304,8 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 					}
 				})
 				if devBtn.Clicked() {
+					a.mobile.focusedField = ""
+					a.mobile.swipeBackOffset = mygoui.Point{}
 					a.mobile.activeTab = mobileTabDevices
 				}
 
@@ -246,6 +325,8 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 					mygoui.Icon(c, iconSettings).Size(18, 18).TextColor(p.Ink)
 				})
 				if setBtn.Clicked() {
+					a.mobile.focusedField = ""
+					a.mobile.swipeBackOffset = mygoui.Point{}
 					a.mobile.activeTab = mobileTabSettings
 				}
 			})
@@ -281,6 +362,8 @@ func (a *App) renderMobilePushTopBar(c *mygoui.Context, p *zenPalette, ms mobile
 			})
 			if backBtn.Clicked() {
 				a.mobile.activeTab = mobileTabTransfer
+				a.mobile.swipeBackOffset = mygoui.Point{}
+				a.mobile.editingDeviceName = false
 			}
 
 			mygoui.Text(c, title).
@@ -388,6 +471,9 @@ func (a *App) renderMobileTransferTab(
 	if scroll.PullToRefresh(&a.mobile.refreshState) {
 		a.state.RefreshAll()
 		a.mobile.refreshState.Refreshing = false
+	}
+	if keyboardOpen && (scroll.Clicked() || a.mobile.scrollState.Scrolling()) {
+		a.mobile.focusedField = ""
 	}
 
 	scroll.Children(func() {
@@ -583,6 +669,7 @@ func (a *App) renderMobileMessageBubble(
 }
 
 func (a *App) openMobileActionSheet(msg model.Message) {
+	a.mobile.focusedField = ""
 	msgCopy := msg
 	if msg.File != nil {
 		fbCopy := *msg.File
@@ -1180,6 +1267,7 @@ func (a *App) renderMobileComposer(
 				mygoui.Icon(c, iconPlus).Size(18, 18).TextColor(p.InkSecondary)
 			})
 		if attachBtn.Clicked() {
+			a.mobile.focusedField = ""
 			a.triggerAttachFile()
 		}
 
@@ -1194,6 +1282,7 @@ func (a *App) renderMobileComposer(
 					Placeholder(ms.InputPlaceholder).
 					Label(t.ComposerLabel).
 					Bind(&a.composerRef).
+					FocusBind(&a.mobile.focusedField, "composer").
 					FillWidth().
 					FontSize(14.5).
 					TextColor(p.Ink)
