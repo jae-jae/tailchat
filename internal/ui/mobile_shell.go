@@ -1,12 +1,1374 @@
 package ui
 
-import mygoui "github.com/egoist/mygo/ui"
+import (
+	"context"
+	"fmt"
+	"strings"
 
-// Placeholder owned by mobile-shell worker.
+	mygoui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
+
+	"tailchat/internal/model"
+)
+
+const mobileKeyboardAtLeast = 120
+
+var (
+	mobileIconTransfer = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`))
+
+	mobileIconScanQR = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect width="5" height="5" x="7" y="7" rx="1"/><rect width="5" height="5" x="12" y="12" rx="1"/><path d="M17 7h.01"/><path d="M7 17h.01"/></svg>`))
+)
+
+type mobileZoomKey struct {
+	msgID string
+}
+
+// renderMobileView renders the full-bleed mobile shell with platform-adaptive floating chrome.
 func (a *App) renderMobileView(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) {
-	mygoui.Column(c).Fill().Background(p.Bg).Children(func() {
-		a.renderMobileDevicesTab(c, snap, p)
-		a.renderMobileSettingsTab(c, snap, p)
-		a.renderMobileQRSheet(c, snap, p)
+	top, right, bottom, left := c.SafeArea()
+	keyboardOpen := bottom > mobileKeyboardAtLeast
+	sideInset := max(float32(14), max(left, right))
+	ms := mobileTR(snap.Locale)
+
+	mygoui.Box(c).
+		Fill().
+		Background(a.mobileChromeCanvasBg(p)).
+		Children(func() {
+			// Active tab content fills the full bleed canvas behind floating top/bottom chrome.
+			switch a.mobile.activeTab {
+			case mobileTabDevices:
+				a.renderMobileDevicesTab(c, snap, p)
+			case mobileTabSettings:
+				a.renderMobileSettingsTab(c, snap, p)
+			default:
+				a.renderMobileTransferTab(c, snap, p, ms, top, bottom, sideInset, keyboardOpen)
+			}
+
+			// Top progressive scroll edge under the floating status pill and search orb.
+			searchVisible := a.mobile.activeTab == mobileTabTransfer && (a.searchOpen || a.searchInput != "")
+			topEdgeH := top + 64
+			if searchVisible {
+				topEdgeH = top + 114
+			}
+			a.renderMobileScrollEdge(c, p, true, topEdgeH)
+
+			// Bottom progressive scroll edge under floating composer and/or 3-tab bar.
+			if a.mobile.activeTab == mobileTabTransfer {
+				bottomEdgeH := bottom + 140
+				if keyboardOpen {
+					bottomEdgeH = bottom + 72
+				}
+				a.renderMobileScrollEdge(c, p, false, bottomEdgeH)
+			} else if !keyboardOpen {
+				a.renderMobileScrollEdge(c, p, false, bottom+80)
+			}
+
+			// Floating top bar (+ optional search drawer on Transfer tab).
+			a.renderMobileTopBar(c, snap, p, ms, top, sideInset)
+			if searchVisible {
+				a.renderMobileSearchBar(c, snap, p, ms, top, sideInset)
+			}
+
+			// Floating composer on Transfer tab (sits above 3-tab bar, or directly above keyboard).
+			if a.mobile.activeTab == mobileTabTransfer {
+				a.renderMobileComposer(c, snap, p, ms, bottom, sideInset, keyboardOpen)
+			}
+
+			// Floating 3-Tab capsule + Scan QR orb (hidden when software keyboard is visible).
+			if !keyboardOpen {
+				a.renderMobileBottomNav(c, p, ms, bottom, sideInset)
+			}
+		})
+
+	// Mobile modal sheets, lightbox, and toast overlay.
+	a.renderMobileQRSheet(c, snap, p)
+	a.renderMobileActionSheet(c, snap, p, ms)
+	a.renderMobileLightbox(c, snap)
+	if snap.ToastText != "" {
+		a.renderToastOverlay(c, snap)
+	}
+}
+
+func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, top, sideInset float32) {
+	t := tr(snap.Locale)
+	title := "TailChat"
+	showStatus := true
+	switch a.mobile.activeTab {
+	case mobileTabDevices:
+		title = ms.TabDevices
+	case mobileTabSettings:
+		title = ms.TabSettings
+		showStatus = false
+	}
+
+	mygoui.Row(c.Key("mobile-top-bar")).
+		Absolute().
+		Top(top+8).
+		Left(sideInset).
+		Right(sideInset).
+		Height(44).
+		Justify(mygoui.SpaceBetween).
+		AlignItems(mygoui.Center).
+		PassThrough().
+		Children(func() {
+			// Left floating status/title pill.
+			pill := mygoui.Row(c.Key("mobile-top-pill")).
+				Height(44).
+				Padding(0, 16).
+				Gap(8).
+				AlignItems(mygoui.Center).
+				Shrink(1).
+				MinWidth(0)
+			a.applyMobileChrome(pill, p, 22, false)
+			pill.Children(func() {
+				mygoui.Text(c, title).
+					FontSize(16).
+					Bold().
+					TextColor(p.Ink).
+					NoWrap()
+
+				if showStatus {
+					mygoui.Box(c).
+						Size(1, 14).
+						Background(p.BorderStrong).
+						Shrink(0)
+
+					dotColor := p.Offline
+					countText := ms.OfflineLabel
+					textColor := p.InkSecondary
+					if snap.OnlineCount > 0 {
+						dotColor = p.Direct
+						countText = itoaSmall(snap.OnlineCount)
+						textColor = p.DirectText
+					}
+
+					mygoui.Row(c).Gap(5).AlignItems(mygoui.Center).Shrink(0).Children(func() {
+						mygoui.Box(c).Size(7, 7).Radius(99).Background(dotColor)
+						mygoui.Text(c, countText).
+							FontSize(12.5).
+							FontWeight(600).
+							TextColor(textColor).
+							NoWrap()
+					})
+				}
+			})
+
+			// Right Search orb ONLY on Transfer tab.
+			if a.mobile.activeTab == mobileTabTransfer {
+				searchActive := a.searchOpen || a.searchInput != ""
+				searchBtn := mygoui.ButtonBase(c.Key("mobile-btn-search")).
+					Size(44, 44).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Shrink(0).
+					Cursor(mygoui.CursorPointer).
+					Label(t.SearchMessages)
+				a.applyMobileChrome(searchBtn, p, 22, true)
+				fg := p.Ink
+				if searchActive {
+					fg = p.Accent
+				}
+				searchBtn.Children(func() {
+					mygoui.Icon(c, iconSearch).Size(19, 19).TextColor(fg)
+				})
+				if searchBtn.Clicked() {
+					a.searchOpen = !a.searchOpen
+					if a.searchOpen {
+						a.focusSearchPending = true
+					} else if a.searchInput != "" {
+						a.searchInput = ""
+						a.setSearchQuery("")
+					}
+				}
+			}
+		})
+}
+
+func (a *App) renderMobileSearchBar(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, top, sideInset float32) {
+	t := tr(snap.Locale)
+	bar := mygoui.Row(c.Key("mobile-search-bar")).
+		Absolute().
+		Top(top+60).
+		Left(sideInset).
+		Right(sideInset).
+		Height(42).
+		Padding(0, 8, 0, 14).
+		Gap(8).
+		AlignItems(mygoui.Center)
+	a.applyMobileChrome(bar, p, 21, false)
+	bar.Children(func() {
+		mygoui.Icon(c, iconSearch).Size(15, 15).TextColor(p.InkMuted).Shrink(0)
+		in := mygoui.TextInputBase(c.Key("mobile-search"), &a.searchInput).
+			Placeholder(ms.SearchPlaceholder).
+			Label(t.SearchMessages).
+			AutoFocus().
+			Bind(&a.searchRef).
+			Grow(1).
+			MinWidth(0).
+			FontSize(14).
+			TextColor(p.Ink)
+		if a.focusSearchPending {
+			a.focusSearchPending = false
+			a.searchRef.Focus()
+		}
+		if in.Changed() || in.Submitted() {
+			a.setSearchQuery(a.searchInput)
+		}
+
+		closeBtn := mygoui.ButtonBase(c.Key("mobile-search-close")).
+			Size(26, 26).
+			Radius(13).
+			Background(p.TimeChipBg).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Shrink(0).
+			Cursor(mygoui.CursorPointer).
+			Label(t.ClearSearch).
+			Children(func() {
+				mygoui.Icon(c, iconX).Size(13, 13).TextColor(p.InkSecondary)
+			})
+		if closeBtn.Clicked() {
+			a.searchInput = ""
+			a.setSearchQuery("")
+			a.searchOpen = false
+		}
+	})
+}
+
+func (a *App) renderMobileTransferTab(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	ms mobileStrings,
+	top, bottom, sideInset float32,
+	keyboardOpen bool,
+) {
+	msgs := snap.Messages
+	if snap.SearchQuery != "" {
+		msgs = snap.SearchResults
+	}
+
+	topPad := top + 60
+	if a.searchOpen || a.searchInput != "" {
+		topPad += 50
+	}
+	bottomPad := bottom + 148
+	if keyboardOpen {
+		bottomPad = bottom + 76
+	}
+
+	scroll := mygoui.Scroll(c.Key("mobile-timeline-scroll")).Fill()
+	if scroll.PullToRefresh(&a.mobile.refreshState) {
+		a.state.RefreshAll()
+		a.mobile.refreshState.Refreshing = false
+	}
+
+	scroll.Children(func() {
+		mygoui.Column(c).
+			FillWidth().
+			Padding(topPad, sideInset, bottomPad, sideInset).
+			Gap(12).
+			Children(func() {
+				visibleCount := 0
+				for _, msg := range msgs {
+					if msg.Kind != model.MessageKindTombstone {
+						visibleCount++
+					}
+				}
+
+				if visibleCount == 0 {
+					a.renderMobileEmptyState(c, snap.Locale, p, ms, snap.SearchQuery)
+					return
+				}
+
+				var prevTS int64
+				for _, msg := range msgs {
+					if msg.Kind == model.MessageKindTombstone {
+						continue
+					}
+					if msg.CreatedAt > 0 && (prevTS == 0 || msg.CreatedAt-prevTS > timeChipGapMs) {
+						if chip := FormatTimeChipLocale(snap.Locale, msg.CreatedAt); chip != "" {
+							mygoui.Row(c).
+								AlignSelf(mygoui.Center).
+								Padding(3, 10).
+								Radius(99).
+								Background(p.TimeChipBg).
+								Children(func() {
+									mygoui.Text(c, chip).FontSize(11).TextColor(p.InkMuted)
+								})
+						}
+					}
+					if msg.CreatedAt > 0 {
+						prevTS = msg.CreatedAt
+					}
+					a.renderMobileMessageBubble(c, snap, p, ms, msg, sideInset)
+				}
+			})
+	})
+}
+
+func (a *App) renderMobileEmptyState(c *mygoui.Context, loc Locale, p *zenPalette, ms mobileStrings, searchQuery string) {
+	t := tr(loc)
+	title := ms.EmptyTitle
+	subtitle := ms.EmptySubtitle
+	icon := mobileIconTransfer
+	if searchQuery != "" {
+		title = fmt.Sprintf(t.SearchEmptyTitleF, searchQuery)
+		subtitle = t.SearchEmptySub
+		icon = iconSearch
+	}
+
+	mygoui.Column(c).
+		AlignSelf(mygoui.Center).
+		MaxWidth(320).
+		Margin(40, 0, 0, 0).
+		Padding(24, 22).
+		Gap(10).
+		Radius(20).
+		Background(p.Surface).
+		Border(1, p.Border).
+		AlignItems(mygoui.Center).
+		Children(func() {
+			mygoui.Row(c).
+				Size(44, 44).
+				Radius(14).
+				Background(p.AccentSoft).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Children(func() {
+					mygoui.Icon(c, icon).Size(21, 21).TextColor(p.Accent)
+				})
+			mygoui.Text(c, title).
+				FontSize(15).
+				Bold().
+				TextColor(p.Ink).
+				TextAlign(mygoui.Center)
+			mygoui.Text(c, subtitle).
+				FontSize(12.5).
+				TextColor(p.InkSecondary).
+				TextAlign(mygoui.Center)
+		})
+}
+
+func (a *App) renderMobileMessageBubble(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	ms mobileStrings,
+	msg model.Message,
+	sideInset float32,
+) {
+	t := tr(snap.Locale)
+	isSelf := snap.Identity.DeviceID != "" && msg.AuthorDeviceID == snap.Identity.DeviceID
+	ts := FormatTimestamp(msg.CreatedAt)
+
+	winW, _ := c.Size()
+	maxBubbleW := (winW - sideInset*2) * 0.82
+	if maxBubbleW < 180 {
+		maxBubbleW = 180
+	}
+	maxTextW := maxBubbleW - 28
+	if maxTextW < 140 {
+		maxTextW = 140
+	}
+
+	group := mygoui.Column(c.Key("m-msg-" + msg.MsgID)).
+		Gap(4).
+		MinWidth(0).
+		MaxWidth(maxBubbleW)
+	if isSelf {
+		group.AlignSelf(mygoui.End).AlignItems(mygoui.End)
+	} else {
+		group.AlignSelf(mygoui.Start).AlignItems(mygoui.Start)
+	}
+
+	group.Children(func() {
+		// Compact sender/timestamp line.
+		mygoui.Row(c).Padding(0, 4).Gap(5).AlignItems(mygoui.Center).Children(func() {
+			if isSelf {
+				label := t.ThisDevice
+				if ts != "" {
+					label = ts
+				}
+				mygoui.Text(c, label).FontSize(11).TextColor(p.InkMuted)
+			} else {
+				mygoui.Icon(c, deviceIconForAuthor(msg.AuthorDeviceID, snap.Devices)).
+					Size(12, 12).
+					TextColor(p.InkMuted)
+				author := msg.AuthorName
+				if author == "" {
+					author = shortID(msg.AuthorDeviceID)
+				}
+				if ts != "" {
+					author += " · " + ts
+				}
+				mygoui.Text(c, author).FontSize(11).TextColor(p.InkMuted)
+			}
+		})
+
+		// Bubble body (no persistent inline Copy/Delete buttons).
+		switch msg.Kind {
+		case model.MessageKindText:
+			btn := mygoui.ButtonBase(c.Key("m-msg-tap-" + msg.MsgID)).
+				MinWidth(0).
+				MaxWidth(maxBubbleW).
+				Padding(10, 14).
+				Cursor(mygoui.CursorPointer).
+				Label(msg.TextBody)
+			if isSelf {
+				bg := p.SelfBubbleBg
+				if btn.Pressed() {
+					bg = bg.Mix(p.InkMuted, 0.14)
+				}
+				btn.Radius(18, 6, 18, 18).
+					Background(bg).
+					Children(func() {
+						mygoui.Text(c, msg.TextBody).
+							MinWidth(0).
+							MaxWidth(maxTextW).
+							FontSize(14.5).
+							TextColor(p.SelfBubbleInk)
+					})
+			} else {
+				bg := p.Surface
+				if btn.Pressed() {
+					bg = p.SurfaceHover
+				}
+				btn.Radius(6, 18, 18, 18).
+					Background(bg).
+					Border(1, p.Border).
+					Children(func() {
+						mygoui.Text(c, msg.TextBody).
+							MinWidth(0).
+							MaxWidth(maxTextW).
+							FontSize(14.5).
+							TextColor(p.Ink)
+					})
+			}
+			if btn.Clicked() || btn.LongPressed() {
+				a.openMobileActionSheet(msg)
+			}
+
+		case model.MessageKindFile:
+			a.renderMobileFileBubble(c, snap, p, ms, msg, maxBubbleW)
+		}
+	})
+}
+
+func (a *App) openMobileActionSheet(msg model.Message) {
+	msgCopy := msg
+	if msg.File != nil {
+		fbCopy := *msg.File
+		msgCopy.File = &fbCopy
+	}
+	a.mobile.actionSheetMsg = &msgCopy
+	a.mobile.actionSheetOpen = true
+}
+
+func (a *App) renderMobileFileBubble(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, msg model.Message, maxBubbleW float32) {
+	t := tr(snap.Locale)
+	fb := msg.File
+	if fb == nil {
+		btn := mygoui.ButtonBase(c.Key("m-file-empty-" + msg.MsgID)).
+			MinWidth(0).
+			MaxWidth(maxBubbleW).
+			Padding(10, 14).
+			Radius(18).
+			Background(p.Surface).
+			Border(1, p.Border).
+			Cursor(mygoui.CursorPointer).
+			Label(t.FilePrefix + shortID(msg.BlobHash)).
+			Children(func() {
+				mygoui.Text(c, t.FilePrefix+shortID(msg.BlobHash)).FontSize(13).TextColor(p.InkMuted)
+			})
+		if btn.Clicked() || btn.LongPressed() {
+			a.openMobileActionSheet(msg)
+		}
+		return
+	}
+
+	task, hasTask := snap.Transfers[fb.BlobHash]
+	isLocal := fb.LocalPath != "" || (hasTask && task.State == model.TransferDone)
+	showProgress := hasTask && (task.State == model.TransferRunning ||
+		task.State == model.TransferQueued ||
+		task.State == model.TransferPaused ||
+		task.State == model.TransferFailed)
+
+	switch ClassifyMedia(fb.FileName, fb.MimeType) {
+	case MediaImage:
+		a.renderMobileImageBubble(c, snap, p, msg, isLocal, showProgress, task, false, maxBubbleW)
+	case MediaAnimated:
+		a.renderMobileImageBubble(c, snap, p, msg, isLocal, showProgress, task, true, maxBubbleW)
+	case MediaVideo:
+		a.renderMobileVideoBubble(c, snap, p, msg, isLocal, showProgress, task, maxBubbleW)
+	case MediaAudio:
+		a.renderMobileAudioBubble(c, snap, p, msg, isLocal, showProgress, task, maxBubbleW)
+	default:
+		a.renderMobileStandardFileBubble(c, snap, p, msg, isLocal, showProgress, task, maxBubbleW)
+	}
+}
+
+func (a *App) renderMobileImageBubble(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	msg model.Message,
+	isLocal, showProgress bool,
+	task model.TransferTask,
+	isAnimated bool,
+	maxBubbleW float32,
+) {
+	t := tr(snap.Locale)
+	fb := msg.File
+	if !isLocal || fb.LocalPath == "" {
+		a.renderMobileRemoteMediaCard(c, snap, p, msg, showProgress, task, iconImage, t.DownloadAndPreview, maxBubbleW)
+		return
+	}
+
+	maxW := min(float32(256), maxBubbleW)
+	const (
+		maxH float32 = 256
+		minW float32 = 128
+		minH float32 = 96
+	)
+
+	var (
+		boxW    float32 = min(float32(220), maxW)
+		boxH    float32 = 160
+		loading bool
+		imgSrc  mygoui.ImageSource
+		player  *mygoui.VideoPlayer
+	)
+
+	if isAnimated {
+		anim := a.media.GetAnimated(fb.BlobHash, fb.LocalPath)
+		switch {
+		case anim == nil || anim.state == mediaLoading:
+			loading = true
+		case anim.state == mediaReady:
+			boxW, boxH = FitMediaBox(anim.width, anim.height, maxW, maxH, minW, minH)
+			player = anim.player
+			imgSrc = anim.fallback
+		default:
+			a.renderMobileStandardFileBubble(c, snap, p, msg, isLocal, showProgress, task, maxBubbleW)
+			return
+		}
+	} else {
+		entry := a.media.GetImage(fb.BlobHash, fb.LocalPath, chatThumbMaxSide)
+		switch {
+		case entry == nil || entry.state == mediaLoading:
+			loading = true
+		case entry.state == mediaReady && entry.src != nil:
+			boxW, boxH = FitMediaBox(entry.width, entry.height, maxW, maxH, minW, minH)
+			imgSrc = entry.src
+		default:
+			a.renderMobileStandardFileBubble(c, snap, p, msg, isLocal, showProgress, task, maxBubbleW)
+			return
+		}
+	}
+
+	// Photo previews have ZERO overlaid text on the image; tap opens Zoomable lightbox, long press opens ActionSheet.
+	previewBtn := mygoui.ButtonBase(c.Key("m-img-" + msg.MsgID)).
+		Size(boxW, boxH).
+		Radius(18).
+		Background(p.SurfaceSubtle).
+		Border(1, p.Border).
+		Justify(mygoui.Center).
+		AlignItems(mygoui.Center).
+		Clip().
+		Cursor(mygoui.CursorPointer).
+		Label(t.PreviewImage).
+		Children(func() {
+			switch {
+			case loading:
+				mygoui.Icon(c, iconImage).Size(26, 26).TextColor(p.InkMuted)
+			case player != nil:
+				mygoui.Video(c, player).Size(boxW, boxH).Fit(mygoui.Cover)
+			case imgSrc != nil:
+				mygoui.Image(c, imgSrc).Size(boxW, boxH).Fit(mygoui.Cover)
+			}
+		})
+	if previewBtn.LongPressed() {
+		a.openMobileActionSheet(msg)
+	} else if previewBtn.Clicked() {
+		a.openLightbox(msg)
+	}
+}
+
+func (a *App) renderMobileVideoBubble(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	msg model.Message,
+	isLocal, showProgress bool,
+	task model.TransferTask,
+	maxBubbleW float32,
+) {
+	t := tr(snap.Locale)
+	fb := msg.File
+	if !isLocal || fb.LocalPath == "" {
+		a.renderMobileRemoteMediaCard(c, snap, p, msg, showProgress, task, iconVideo, t.DownloadAndPreview, maxBubbleW)
+		return
+	}
+
+	cardW := min(float32(264), maxBubbleW)
+	posterH := float32(156)
+	poster := a.media.GetVideoPoster(fb.BlobHash, fb.LocalPath)
+	var posterSrc mygoui.ImageSource
+	if poster != nil && poster.state == mediaReady && poster.src != nil {
+		posterSrc = poster.src
+		_, posterH = FitMediaBox(poster.width, poster.height, cardW, 196, 160, 116)
+	}
+
+	card := mygoui.Column(c).
+		Width(cardW).
+		Radius(18).
+		Background(p.Surface).
+		Border(1, p.Border).
+		Clip()
+	card.Children(func() {
+		playArea := mygoui.ButtonBase(c.Key("m-vid-play-" + msg.MsgID)).
+			FillWidth().
+			Height(posterH).
+			Background(mygoui.Hex("#0F172A")).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Cursor(mygoui.CursorPointer).
+			Label(t.PlayVideo).
+			Clip().
+			Children(func() {
+				if posterSrc != nil {
+					mygoui.Image(c, posterSrc).
+						Absolute().
+						Top(0).Left(0).
+						Size(cardW, posterH).
+						Fit(mygoui.Cover)
+				}
+				mygoui.Box(c).
+					Absolute().
+					Top(0).Left(0).Right(0).Bottom(0).
+					Background(mygoui.RGBA(15, 23, 42, 0.24))
+				mygoui.Row(c).
+					Size(44, 44).
+					Radius(99).
+					Background(mygoui.RGBA(15, 23, 42, 0.68)).
+					Border(1.5, mygoui.RGBA(255, 255, 255, 0.72)).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Children(func() {
+						mygoui.Icon(c, iconPlay).Size(18, 18).TextColor(p.SelfBubbleInk)
+					})
+			})
+		if playArea.LongPressed() {
+			a.openMobileActionSheet(msg)
+		} else if playArea.Clicked() {
+			a.openFileDirectly(fb)
+		}
+
+		metaBtn := mygoui.ButtonBase(c.Key("m-vid-meta-" + msg.MsgID)).
+			FillWidth().
+			Padding(8, 12).
+			Justify(mygoui.Start).
+			Cursor(mygoui.CursorPointer).
+			Label(fb.FileName).
+			Children(func() {
+				mygoui.Column(c).Grow(1).MinWidth(0).Clip().Gap(1).Children(func() {
+					mygoui.Text(c, fb.FileName).
+						FontSize(12.5).
+						FontWeight(600).
+						TextColor(p.Ink).
+						FillWidth().
+						SingleLine()
+					mygoui.Text(c, FormatBytes(fb.FileSize)).
+						FontSize(11).
+						TextColor(p.InkMuted).
+						FillWidth().
+						SingleLine()
+				})
+			})
+		if metaBtn.Clicked() || metaBtn.LongPressed() {
+			a.openMobileActionSheet(msg)
+		}
+	})
+}
+
+func (a *App) renderMobileAudioBubble(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	msg model.Message,
+	isLocal, showProgress bool,
+	task model.TransferTask,
+	maxBubbleW float32,
+) {
+	t := tr(snap.Locale)
+	fb := msg.File
+	if !isLocal || fb.LocalPath == "" {
+		a.renderMobileRemoteMediaCard(c, snap, p, msg, showProgress, task, iconMusic, t.DownloadAndPreview, maxBubbleW)
+		return
+	}
+
+	aud := a.audio.Snapshot(msg.MsgID)
+	var pct float32
+	if aud.Duration > 0 {
+		pct = float32(aud.Position) / float32(aud.Duration)
+		if pct < 0 {
+			pct = 0
+		}
+		if pct > 1 {
+			pct = 1
+		}
+	}
+
+	timeLabel := FormatBytes(fb.FileSize)
+	if aud.Duration > 0 {
+		timeLabel = fmt.Sprintf("%s / %s · %s", FormatAudioDuration(aud.Position), FormatAudioDuration(aud.Duration), FormatBytes(fb.FileSize))
+	} else if aud.Playing {
+		timeLabel = fmt.Sprintf("%s · %s", FormatAudioDuration(aud.Position), FormatBytes(fb.FileSize))
+	}
+
+	cardW := min(float32(304), maxBubbleW)
+	card := mygoui.ButtonBase(c.Key("m-aud-card-" + msg.MsgID)).
+		Width(cardW).
+		Padding(11, 13).
+		Radius(18).
+		Background(p.Surface).
+		Border(1, p.Border).
+		Clip().
+		Cursor(mygoui.CursorPointer).
+		Label(fb.FileName)
+	card.Children(func() {
+		mygoui.Row(c).Gap(10).AlignItems(mygoui.Center).FillWidth().Children(func() {
+			playLabel := t.PlayAudio
+			playIcon := iconPlay
+			if aud.Playing {
+				playLabel = t.PauseAudio
+				playIcon = iconPause
+			}
+			playBtn := mygoui.ButtonBase(c.Key("m-aud-toggle-" + msg.MsgID)).
+				Size(38, 38).
+				Radius(99).
+				Background(p.AccentSolid).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Shrink(0).
+				Cursor(mygoui.CursorPointer).
+				Label(playLabel).
+				Children(func() {
+					mygoui.Icon(c, playIcon).Size(16, 16).TextColor(p.SelfBubbleInk)
+				})
+			if playBtn.Clicked() {
+				msgID := msg.MsgID
+				localPath := fb.LocalPath
+				a.dispatchAsync(func() {
+					if err := a.audio.Toggle(msgID, localPath); err != nil {
+						a.state.SetToast(tr(a.state.Locale()).AudioPlayFailPref+err.Error(), true)
+					}
+				})
+			}
+
+			mygoui.Column(c).Grow(1).MinWidth(0).Clip().Gap(4).Children(func() {
+				mygoui.Text(c, fb.FileName).
+					FontSize(13).
+					FontWeight(600).
+					TextColor(p.Ink).
+					FillWidth().
+					SingleLine()
+				mygoui.Row(c).
+					Height(5).
+					FillWidth().
+					Radius(99).
+					Background(p.ProgressTrack).
+					Clip().
+					Children(func() {
+						mygoui.Box(c).
+							Height(5).
+							WidthPercent(pct * 100).
+							Radius(99).
+							Background(p.Accent)
+					})
+				mygoui.Text(c, timeLabel).
+					FontSize(10.5).
+					TextColor(p.InkMuted).
+					FillWidth().
+					SingleLine()
+			})
+		})
+	})
+	if card.Clicked() || card.LongPressed() {
+		a.openMobileActionSheet(msg)
+	}
+}
+
+func (a *App) renderMobileStandardFileBubble(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	msg model.Message,
+	isLocal, showProgress bool,
+	task model.TransferTask,
+	maxBubbleW float32,
+) {
+	t := tr(snap.Locale)
+	fb := msg.File
+	_, hasTask := snap.Transfers[fb.BlobHash]
+	ext, tileBg, tileFg := zenFileTileColors(fb.FileName, p.Dark)
+
+	var meta string
+	switch {
+	case hasTask && (task.State == model.TransferRunning || task.State == model.TransferQueued):
+		meta = fmt.Sprintf("%s / %s · %d%%", FormatBytes(task.BytesDone), FormatBytes(task.BytesTotal), int(task.Progress()*100))
+	case hasTask && task.State == model.TransferPaused:
+		meta = fmt.Sprintf(t.TransferPausedF, FormatBytes(task.BytesDone), FormatBytes(task.BytesTotal))
+	case hasTask && task.State == model.TransferFailed:
+		meta = fmt.Sprintf(t.TransferFailedF, FormatBytes(fb.FileSize))
+	default:
+		meta = formatSeedersMeta(snap.Locale, FormatBytes(fb.FileSize), len(fb.Seeders))
+	}
+
+	cardW := min(float32(304), maxBubbleW)
+	card := mygoui.ButtonBase(c.Key("m-file-card-" + msg.MsgID)).
+		Width(cardW).
+		Padding(12, 14).
+		Gap(10).
+		Radius(18).
+		Background(p.Surface).
+		Border(1, p.Border).
+		Clip().
+		Cursor(mygoui.CursorPointer).
+		Label(fb.FileName)
+
+	card.Children(func() {
+		mygoui.Column(c).FillWidth().Gap(10).Children(func() {
+			mygoui.Row(c).Gap(11).AlignItems(mygoui.Center).FillWidth().Children(func() {
+				mygoui.Row(c).
+					Size(42, 42).
+					Radius(12).
+					Background(tileBg).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Shrink(0).
+					Children(func() {
+						mygoui.Text(c, ext).
+							FontSize(11).
+							Bold().
+							Font("SF Mono, Menlo, monospace").
+							TextColor(tileFg)
+					})
+				mygoui.Column(c).Grow(1).MinWidth(0).Clip().Gap(2).Children(func() {
+					mygoui.Text(c, fb.FileName).
+						FontSize(13.5).
+						FontWeight(600).
+						TextColor(p.Ink).
+						FillWidth().
+						SingleLine()
+					mygoui.Text(c, meta).
+						FontSize(11.5).
+						TextColor(p.InkSecondary).
+						FillWidth().
+						SingleLine()
+				})
+			})
+
+			if showProgress {
+				pct := max(float32(0), min(float32(1), float32(task.Progress())))
+				barColor := p.Accent
+				if task.State == model.TransferPaused {
+					barColor = p.InkMuted
+				} else if task.State == model.TransferFailed {
+					barColor = p.Danger
+				}
+				mygoui.Row(c).Height(5).FillWidth().Radius(99).Background(p.ProgressTrack).Clip().Children(func() {
+					mygoui.Box(c).Height(5).WidthPercent(pct * 100).Radius(99).Background(barColor)
+				})
+			}
+
+			if !isLocal {
+				a.renderMobileTransferButtons(c, snap, msg, hasTask, task, t.DownloadNow)
+			}
+		})
+	})
+
+	if card.Clicked() || card.LongPressed() {
+		a.openMobileActionSheet(msg)
+	}
+}
+
+func (a *App) renderMobileRemoteMediaCard(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	msg model.Message,
+	showProgress bool,
+	task model.TransferTask,
+	mediaIcon *mygoui.SVG,
+	downloadCTA string,
+	maxBubbleW float32,
+) {
+	t := tr(snap.Locale)
+	fb := msg.File
+	_, hasTask := snap.Transfers[fb.BlobHash]
+
+	var meta string
+	switch {
+	case hasTask && (task.State == model.TransferRunning || task.State == model.TransferQueued):
+		meta = fmt.Sprintf("%s / %s · %d%%", FormatBytes(task.BytesDone), FormatBytes(task.BytesTotal), int(task.Progress()*100))
+	case hasTask && task.State == model.TransferPaused:
+		meta = fmt.Sprintf(t.TransferPausedF, FormatBytes(task.BytesDone), FormatBytes(task.BytesTotal))
+	case hasTask && task.State == model.TransferFailed:
+		meta = fmt.Sprintf(t.TransferFailedF, FormatBytes(fb.FileSize))
+	default:
+		meta = formatSeedersMeta(snap.Locale, FormatBytes(fb.FileSize), len(fb.Seeders))
+	}
+
+	cardW := min(float32(304), maxBubbleW)
+	card := mygoui.ButtonBase(c.Key("m-rmedia-" + msg.MsgID)).
+		Width(cardW).
+		Padding(12, 14).
+		Radius(18).
+		Background(p.Surface).
+		Border(1, p.Border).
+		Clip().
+		Cursor(mygoui.CursorPointer).
+		Label(fb.FileName)
+
+	card.Children(func() {
+		mygoui.Column(c).FillWidth().Gap(10).Children(func() {
+			mygoui.Row(c).Gap(11).AlignItems(mygoui.Center).FillWidth().Children(func() {
+				mygoui.Row(c).
+					Size(42, 42).
+					Radius(12).
+					Background(p.AccentSoft).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Shrink(0).
+					Children(func() {
+						mygoui.Icon(c, mediaIcon).Size(20, 20).TextColor(p.Accent)
+					})
+				mygoui.Column(c).Grow(1).MinWidth(0).Clip().Gap(2).Children(func() {
+					mygoui.Text(c, fb.FileName).FontSize(13).FontWeight(600).TextColor(p.Ink).FillWidth().SingleLine()
+					mygoui.Text(c, meta).FontSize(11.5).TextColor(p.InkSecondary).FillWidth().SingleLine()
+				})
+			})
+
+			if showProgress {
+				pct := max(float32(0), min(float32(1), float32(task.Progress())))
+				barColor := p.Accent
+				if task.State == model.TransferPaused {
+					barColor = p.InkMuted
+				} else if task.State == model.TransferFailed {
+					barColor = p.Danger
+				}
+				mygoui.Row(c).Height(5).FillWidth().Radius(99).Background(p.ProgressTrack).Clip().Children(func() {
+					mygoui.Box(c).Height(5).WidthPercent(pct * 100).Radius(99).Background(barColor)
+				})
+			}
+
+			a.renderMobileTransferButtons(c, snap, msg, hasTask, task, downloadCTA)
+		})
+	})
+
+	if card.Clicked() || card.LongPressed() {
+		a.openMobileActionSheet(msg)
+	}
+}
+
+func (a *App) renderMobileTransferButtons(c *mygoui.Context, snap ViewSnapshot, msg model.Message, hasTask bool, task model.TransferTask, defaultCTA string) {
+	t := tr(snap.Locale)
+	fb := msg.File
+	if fb == nil {
+		return
+	}
+	blobHash := fb.BlobHash
+	fileSize := fb.FileSize
+
+	mygoui.Row(c).Gap(6).Justify(mygoui.End).FillWidth().Children(func() {
+		switch {
+		case hasTask && (task.State == model.TransferRunning || task.State == model.TransferQueued):
+			if zenPillBtn(c, "m-pause-"+msg.MsgID, t.Pause, false, false).Clicked() {
+				a.pauseTransfer(blobHash)
+			}
+			if zenPillBtn(c, "m-cancel-"+msg.MsgID, t.Cancel, false, false).Clicked() {
+				a.cancelTransfer(blobHash)
+			}
+		case hasTask && task.State == model.TransferPaused:
+			if zenPillBtn(c, "m-resume-"+msg.MsgID, t.Resume, true, false).Clicked() {
+				a.startDownload(blobHash, fileSize)
+			}
+			if zenPillBtn(c, "m-cancel-"+msg.MsgID, t.Cancel, false, false).Clicked() {
+				a.cancelTransfer(blobHash)
+			}
+		case hasTask && task.State == model.TransferFailed:
+			if zenPillBtn(c, "m-retry-"+msg.MsgID, t.RetryDownload, true, false).Clicked() {
+				a.startDownload(blobHash, fileSize)
+			}
+		default:
+			if zenPillBtn(c, "m-dl-"+msg.MsgID, defaultCTA, true, false).Clicked() {
+				a.startDownload(blobHash, fileSize)
+			}
+		}
+	})
+}
+
+func (a *App) renderMobileComposer(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	ms mobileStrings,
+	bottom, sideInset float32,
+	keyboardOpen bool,
+) {
+	t := tr(snap.Locale)
+	composerBottom := bottom + 10
+	if !keyboardOpen {
+		composerBottom = max(bottom, 10) + 56 + 10
+	}
+
+	pill := mygoui.Row(c.Key("mobile-composer-pill")).
+		Absolute().
+		Bottom(composerBottom).
+		Left(sideInset).
+		Right(sideInset).
+		Height(46).
+		Padding(0, 6, 0, 6).
+		Gap(6).
+		AlignItems(mygoui.Center)
+	a.applyMobileChrome(pill, p, 23, false)
+
+	pill.Children(func() {
+		attachBtn := mygoui.ButtonBase(c.Key("mobile-btn-attach")).
+			Size(34, 34).
+			Radius(17).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Shrink(0).
+			Cursor(mygoui.CursorPointer).
+			Label(t.AttachFiles)
+		attachBg := mygoui.RGBA(0, 0, 0, 0)
+		if attachBtn.Pressed() {
+			attachBg = p.TimeChipBg
+		}
+		attachBtn.Background(attachBg).
+			Children(func() {
+				mygoui.Icon(c, iconPlus).Size(18, 18).TextColor(p.InkSecondary)
+			})
+		if attachBtn.Clicked() {
+			a.triggerAttachFile()
+		}
+
+		var in mygoui.Element
+		mygoui.Row(c).
+			Grow(1).
+			MinWidth(0).
+			Padding(0, 4).
+			AlignItems(mygoui.Center).
+			Children(func() {
+				in = mygoui.TextInputBase(c.Key("mobile-composer"), &a.composer).
+					Placeholder(ms.InputPlaceholder).
+					Label(t.ComposerLabel).
+					Bind(&a.composerRef).
+					FillWidth().
+					FontSize(14.5).
+					TextColor(p.Ink)
+			})
+
+		canSend := strings.TrimSpace(a.composer) != ""
+		sendBtn := mygoui.ButtonBase(c.Key("mobile-btn-send")).
+			Size(34, 34).
+			Radius(17).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Shrink(0).
+			Disabled(!canSend).
+			Label(t.Send)
+		sendBg := p.ProgressTrack
+		sendFg := p.InkMuted
+		if canSend {
+			sendBg = p.AccentSolid
+			sendFg = p.SelfBubbleInk
+			if sendBtn.Pressed() {
+				sendBg = p.AccentPressed
+			}
+			sendBtn.Cursor(mygoui.CursorPointer)
+		}
+		sendBtn.Background(sendBg).
+			Children(func() {
+				mygoui.Icon(c, iconArrowUp).Size(16, 16).TextColor(sendFg)
+			})
+
+		if (sendBtn.Clicked() || in.Submitted()) && canSend {
+			a.submitComposer()
+		}
+	})
+}
+
+func (a *App) renderMobileBottomNav(c *mygoui.Context, p *zenPalette, ms mobileStrings, bottom, sideInset float32) {
+	navBottom := max(bottom, 10)
+	tabs := [3]struct {
+		idx   int
+		label string
+		icon  *mygoui.SVG
+	}{
+		{mobileTabTransfer, ms.TabTransfer, mobileIconTransfer},
+		{mobileTabDevices, ms.TabDevices, iconSmartphone},
+		{mobileTabSettings, ms.TabSettings, iconSettings},
+	}
+
+	mygoui.Row(c.Key("mobile-bottom-nav")).
+		Absolute().
+		Bottom(navBottom).
+		Left(sideInset).
+		Right(sideInset).
+		Gap(10).
+		AlignItems(mygoui.Center).
+		PassThrough().
+		Children(func() {
+			// 3-Tab glass/frosted capsule.
+			capsule := mygoui.Row(c.Key("mobile-tab-capsule")).
+				Grow(1).
+				MinWidth(0).
+				Height(56).
+				Padding(4, 4).
+				Gap(2).
+				AlignItems(mygoui.Center).
+				Role(mygoui.RoleTabList)
+			a.applyMobileChrome(capsule, p, 28, false)
+			capsule.Children(func() {
+				for _, tab := range tabs {
+					active := a.mobile.activeTab == tab.idx
+					btn := mygoui.ButtonBase(c.Key("mobile-tab-" + itoaSmall(tab.idx))).
+						Grow(1).
+						Basis(0).
+						Height(48).
+						Radius(24).
+						Justify(mygoui.Center).
+						AlignItems(mygoui.Center).
+						Cursor(mygoui.CursorPointer).
+						Role(mygoui.RoleTab).
+						Label(tab.label).
+						Checked(active)
+
+					bg := mygoui.RGBA(0, 0, 0, 0)
+					fg := p.InkSecondary
+					weight := 500
+					if active {
+						bg = p.Accent.Alpha(0.12)
+						if p.Dark {
+							bg = p.Accent.Alpha(0.20)
+						}
+						fg = p.Accent
+						weight = 600
+					} else if btn.Pressed() {
+						bg = p.TimeChipBg
+						fg = p.Ink
+					}
+
+					btn.Background(bg).
+						Children(func() {
+							mygoui.Column(c).
+								AlignItems(mygoui.Center).
+								Justify(mygoui.Center).
+								Gap(2).
+								Children(func() {
+									mygoui.Icon(c, tab.icon).Size(19, 19).TextColor(fg)
+									mygoui.Text(c, tab.label).
+										FontSize(10.5).
+										FontWeight(weight).
+										TextColor(fg).
+										NoWrap()
+								})
+						})
+
+					if btn.Clicked() {
+						a.mobile.activeTab = tab.idx
+					}
+				}
+			})
+
+			// Detached circular Scan QR orb.
+			scanBtn := mygoui.ButtonBase(c.Key("mobile-btn-scan-qr")).
+				Size(56, 56).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Shrink(0).
+				Cursor(mygoui.CursorPointer).
+				Label(ms.ScanPair).
+				Tooltip(ms.ScanPair)
+			a.applyMobileChrome(scanBtn, p, 28, true)
+			scanFg := p.Ink
+			if a.mobile.scanning {
+				scanFg = p.Accent
+			}
+			scanBtn.Children(func() {
+				mygoui.Icon(c, mobileIconScanQR).Size(22, 22).TextColor(scanFg)
+			})
+			if scanBtn.Clicked() {
+				a.startMobileQRScan()
+			}
+		})
+}
+
+func (a *App) renderMobileActionSheet(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings) {
+	msg := a.mobile.actionSheetMsg
+	if msg == nil {
+		return
+	}
+	t := tr(snap.Locale)
+
+	var opts mobile.ActionSheetOptions
+	opts.Cancel = ms.Cancel
+	var actions []mobile.Action
+
+	switch msg.Kind {
+	case model.MessageKindText:
+		preview := strings.TrimSpace(msg.TextBody)
+		if runes := []rune(preview); len(runes) > 64 {
+			preview = string(runes[:64]) + "…"
+		}
+		opts.Message = preview
+		textCopy := msg.TextBody
+		actions = append(actions, mobile.Action{
+			Label: ms.Copy,
+			OnTap: func() {
+				a.copyText(textCopy, a.concealedCopy)
+			},
+		})
+	case model.MessageKindFile:
+		if msg.File != nil {
+			fbCopy := *msg.File
+			opts.Title = fbCopy.FileName
+			opts.Message = FormatBytes(fbCopy.FileSize)
+			task, hasTask := snap.Transfers[fbCopy.BlobHash]
+			isLocal := fbCopy.LocalPath != "" || (hasTask && task.State == model.TransferDone)
+			if isLocal {
+				actions = append(actions, mobile.Action{
+					Label: ms.SaveFile,
+					OnTap: func() {
+						a.openFileDirectly(&fbCopy)
+					},
+				})
+			} else {
+				actions = append(actions, mobile.Action{
+					Label: t.DownloadNow,
+					OnTap: func() {
+						a.startDownload(fbCopy.BlobHash, fbCopy.FileSize)
+					},
+				})
+			}
+		}
+	}
+
+	msgID := msg.MsgID
+	actions = append(actions, mobile.Action{
+		Label:       ms.Delete,
+		Destructive: true,
+		OnTap: func() {
+			a.dispatchAsync(func() {
+				_ = a.state.DeleteMessage(context.Background(), msgID)
+			})
+		},
+	})
+
+	mobile.ActionSheet(c, &a.mobile.actionSheetOpen, opts, actions...)
+}
+
+func (a *App) renderMobileLightbox(c *mygoui.Context, snap ViewSnapshot) {
+	if !a.lightboxOpen {
+		return
+	}
+	t := tr(snap.Locale)
+	fb := a.lightboxFile
+	isAnim := ClassifyMedia(fb.FileName, fb.MimeType) == MediaAnimated
+	top, right, _, _ := c.SafeArea()
+	winW, winH := c.Size()
+	sideInset := max(float32(16), right)
+
+	var (
+		imgSrc  mygoui.ImageSource
+		player  *mygoui.VideoPlayer
+		boxW    float32 = min(winW, 360)
+		boxH    float32 = min(winH, 280)
+		loading bool
+	)
+
+	if isAnim {
+		anim := a.media.GetAnimated("lb-"+fb.BlobHash, fb.LocalPath)
+		if anim == nil || anim.state == mediaLoading {
+			loading = true
+		} else if anim.state == mediaReady {
+			boxW, boxH = FitMediaBox(anim.width, anim.height, winW, winH, 120, 120)
+			player = anim.player
+			imgSrc = anim.fallback
+		}
+	} else {
+		entry := a.media.GetImage(fb.BlobHash, fb.LocalPath, lightboxMaxSide)
+		if entry == nil || entry.state == mediaLoading {
+			loading = true
+		} else if entry.state == mediaReady && entry.src != nil {
+			boxW, boxH = FitMediaBox(entry.width, entry.height, winW, winH, 120, 120)
+			imgSrc = entry.src
+		}
+	}
+
+	mygoui.Overlay(c, func() {
+		mygoui.Themed(c, zenTheme(true)).Children(func() {
+			darkPal := zenDarkPalette
+			root := mygoui.Box(c.Key("mobile-lightbox")).
+				Absolute().
+				Top(0).
+				Left(0).
+				Right(0).
+				Bottom(0).
+				Background(mygoui.Hex("#06070A")).
+				Modal().
+				Role(mygoui.RoleDialog).
+				Label(fb.FileName)
+			if root.OverlayShortcut(0, mygoui.KeyEscape) {
+				a.lightboxOpen = false
+			}
+
+			root.Children(func() {
+				zoomState := mygoui.Local(c.Root(), mobileZoomKey{msgID: a.lightboxMsgID}, func() mobile.ZoomState {
+					return mobile.ZoomState{Scale: 1}
+				})
+				mobile.Zoomable(c, zoomState, mobile.ZoomOptions{
+					Min:       1,
+					Max:       5,
+					DoubleTap: 2.5,
+				}, func() {
+					mygoui.Box(c).
+						Fill().
+						Justify(mygoui.Center).
+						AlignItems(mygoui.Center).
+						Children(func() {
+							switch {
+							case loading:
+								mygoui.Text(c, t.LoadingPreview).FontSize(13).TextColor(darkPal.InkSecondary)
+							case player != nil:
+								mygoui.Video(c, player).Size(boxW, boxH).Fit(mygoui.Contain)
+							case imgSrc != nil:
+								mygoui.Image(c, imgSrc).Size(boxW, boxH).Fit(mygoui.Contain)
+							}
+						})
+				}).Fill()
+
+				closeBtn := mygoui.ButtonBase(c.Key("mobile-lb-close")).
+					Absolute().
+					Top(top+12).
+					Right(sideInset).
+					Size(44, 44).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Cursor(mygoui.CursorPointer).
+					Label(t.ClosePreview)
+				a.applyMobileChrome(closeBtn, darkPal, 22, true)
+				closeBtn.Children(func() {
+					mygoui.Icon(c, iconX).Size(18, 18).TextColor(darkPal.Ink)
+				})
+				if closeBtn.Clicked() {
+					a.lightboxOpen = false
+				}
+			})
+		})
 	})
 }
