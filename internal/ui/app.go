@@ -21,8 +21,9 @@ const timeChipGapMs = 10 * 60 * 1000 // 10 minutes between timeline time separat
 
 // App renders the Scheme C · Zen Popover TailChat native GPU interface using mygo/ui.
 type App struct {
-	state *State
-	win   *mygo.Window
+	state         *State
+	win           *mygo.Window
+	invalidateAll func()
 
 	// Main view interactive fields (accessed on UI thread).
 	composer           string
@@ -196,12 +197,33 @@ func NewApp(state *State) *App {
 func (a *App) SetWindow(w *mygo.Window) {
 	a.win = w
 	if w != nil {
-		a.media.SetInvalidate(w.Invalidate)
-		a.audio.SetInvalidate(w.Invalidate)
+		inv := w.Invalidate
+		if a.invalidateAll != nil {
+			inv = a.invalidateAll
+		}
+		a.media.SetInvalidate(inv)
+		a.audio.SetInvalidate(inv)
 		a.winMinimize = w.Minimize
 		a.winToggleMaximize = w.ToggleMaximize
 		a.winIsMaximized = w.IsMaximized
 		a.winClose = w.Close
+	}
+}
+
+// SetInvalidateAll configures a multi-window invalidation callback (used when iOS hosts each
+// mobile tab in its own native UIKit window via mygo.NewTabs).
+func (a *App) SetInvalidateAll(fn func()) {
+	a.invalidateAll = fn
+	if fn != nil {
+		if a.state != nil {
+			a.state.SetInvalidate(fn)
+		}
+		if a.media != nil {
+			a.media.SetInvalidate(fn)
+		}
+		if a.audio != nil {
+			a.audio.SetInvalidate(fn)
+		}
 	}
 }
 
@@ -296,6 +318,10 @@ type pairGenResult struct {
 }
 
 func (a *App) invalidate() {
+	if a.invalidateAll != nil {
+		a.invalidateAll()
+		return
+	}
 	if a.win != nil {
 		a.win.Invalidate()
 		return
@@ -511,7 +537,11 @@ func (a *App) pairingQRBitmap() *mygoui.Bitmap {
 
 // View builds the full Zen Popover native UI tree for each frame.
 func (a *App) View(c *mygoui.Context) {
-	if a.win == nil {
+	a.renderViewWithMobileTab(c, -1)
+}
+
+func (a *App) renderViewWithMobileTab(c *mygoui.Context, fixedTab int) {
+	if a.win == nil && a.invalidateAll == nil {
 		svc := c.Services()
 		a.state.SetInvalidate(svc.Invalidate)
 		a.media.SetInvalidate(svc.Invalidate)
@@ -539,7 +569,11 @@ func (a *App) View(c *mygoui.Context) {
 	}
 
 	if a.isMobileMode() {
-		a.renderMobileView(c, snap, p)
+		tab := fixedTab
+		if tab < 0 {
+			tab = a.mobile.activeTab
+		}
+		a.renderMobileViewForTab(c, snap, p, tab)
 		return
 	}
 
@@ -1011,7 +1045,9 @@ func (a *App) renderToastOverlay(c *mygoui.Context, snap ViewSnapshot) {
 	}
 	safeTop, _, _, _ := c.SafeArea()
 	topOffset := safeTop + 68
-	if a.isSplitTitleBar() {
+	if a.mobile.nativeTabs {
+		topOffset = safeTop + 4
+	} else if a.isSplitTitleBar() {
 		topOffset = safeTop + 88
 	}
 	mygoui.Overlay(c, func() {

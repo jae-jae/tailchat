@@ -24,11 +24,13 @@ func Run(api model.AppAPI, onReady func()) error {
 	app := NewApp(state)
 
 	var (
-		mu       sync.Mutex
-		win      *mygo.Window
-		tray     *mygo.Tray
-		quitting bool
-		closed   bool
+		mu         sync.Mutex
+		win        *mygo.Window
+		allWins    []*mygo.Window
+		nativeTabs *mygo.Tabs
+		tray       *mygo.Tray
+		quitting   bool
+		closed     bool
 	)
 
 	showAndFocus := func() {
@@ -138,44 +140,167 @@ func Run(api model.AppAPI, onReady func()) error {
 		}
 		app.SetSplitTitleBar(useSplitTitleBar)
 
-		w := mygo.NewWindow(mygo.WindowOptions{
-			Title:                "TailChat",
-			Width:                540,
-			Height:               740,
-			MinWidth:             420,
-			MinHeight:            540,
-			TitleBarStyle:        mygo.TitleBarHiddenInset,
-			TitleBarHeight:       titleBarHeight,
-			HideWindowButtons:    runtime.GOOS == "linux",
-			TrafficLightPosition: &mygo.Point{X: 16, Y: 22},
-			BackgroundColor:      platformWindowBgHex(initialDark),
-			StateKey:             "tailchat-zen-v1",
-			Content:              mygoui.View(app.View),
-		})
-		mu.Lock()
-		win = w
-		mu.Unlock()
+		var (
+			w             *mygo.Window
+			badgeMu       sync.Mutex
+			lastOnlineBdg string
+		)
 
-		app.SetWindow(w)
-		state.SetInvalidate(w.Invalidate)
+		syncOnlineBadge := func() {
+			mu.Lock()
+			tabs := nativeTabs
+			isClosed := closed
+			mu.Unlock()
+			if tabs == nil || isClosed {
+				return
+			}
+			n := state.Snapshot().OnlineCount
+			badge := ""
+			if n > 0 {
+				badge = fmt.Sprintf("%d", n)
+			}
+			badgeMu.Lock()
+			changed := badge != lastOnlineBdg
+			if changed {
+				lastOnlineBdg = badge
+			}
+			badgeMu.Unlock()
+			if changed {
+				mygo.RunOnMain(func() {
+					mu.Lock()
+					t := nativeTabs
+					c := closed
+					mu.Unlock()
+					if t != nil && !c {
+						t.SetBadge(mobileTabDevices, badge)
+					}
+				})
+			}
+		}
+
+		invalidateAll := func() {
+			mu.Lock()
+			ws := append([]*mygo.Window(nil), allWins...)
+			mu.Unlock()
+			for _, winItem := range ws {
+				if winItem != nil {
+					winItem.Invalidate()
+				}
+			}
+			syncOnlineBadge()
+		}
+
+		if runtime.GOOS == "ios" {
+			app.SetNativeTabs(true)
+			ms := mobileTR(state.Locale())
+			bgHex := platformWindowBgHex(initialDark)
+			wTransfer := mygo.NewWindow(mygo.WindowOptions{
+				Title:           ms.TabTransfer,
+				BackgroundColor: bgHex,
+				Hidden:          true,
+				Content:         mygoui.View(app.ViewForMobileTab(mobileTabTransfer)),
+			})
+			wDevices := mygo.NewWindow(mygo.WindowOptions{
+				Title:           ms.TabDevices,
+				BackgroundColor: bgHex,
+				Hidden:          true,
+				Content:         mygoui.View(app.ViewForMobileTab(mobileTabDevices)),
+			})
+			wSettings := mygo.NewWindow(mygo.WindowOptions{
+				Title:           ms.TabSettings,
+				BackgroundColor: bgHex,
+				Hidden:          true,
+				Content:         mygoui.View(app.ViewForMobileTab(mobileTabSettings)),
+			})
+
+			tabs, tabsErr := mygo.NewTabs(
+				mygo.TabItem{Title: ms.TabTransfer, Symbol: "arrow.up.arrow.down", Window: wTransfer},
+				mygo.TabItem{Title: ms.TabDevices, Symbol: "laptopcomputer.and.iphone", Window: wDevices},
+				mygo.TabItem{Title: ms.TabSettings, Symbol: "gearshape", Window: wSettings},
+			)
+			if tabsErr != nil {
+				log.Printf("tailchat: native iOS tabs unavailable, falling back to single window: %v", tabsErr)
+				app.SetNativeTabs(false)
+			} else {
+				w = wTransfer
+				mu.Lock()
+				win = wTransfer
+				allWins = []*mygo.Window{wTransfer, wDevices, wSettings}
+				nativeTabs = tabs
+				mu.Unlock()
+
+				tabs.OnSelect(func(i int) {
+					app.SetActiveMobileTab(i)
+					invalidateAll()
+					// Re-invalidate once after UIKit completes the tab view controller's layoutSubviews
+					// pass so CAMetalLayer picks up non-zero drawHost bounds on first tab reveal.
+					time.AfterFunc(60*time.Millisecond, invalidateAll)
+				})
+				app.SetInvalidateAll(invalidateAll)
+				app.SetWindow(wTransfer)
+				syncOnlineBadge()
+				// Trigger a post-layout frame after UIKit finishes initial UITabBarController layout
+				// so the first tab's CAMetalLayer fits the full window bounds.
+				time.AfterFunc(80*time.Millisecond, invalidateAll)
+				time.AfterFunc(300*time.Millisecond, invalidateAll)
+			}
+		}
+
+		if w == nil {
+			w = mygo.NewWindow(mygo.WindowOptions{
+				Title:                "TailChat",
+				Width:                540,
+				Height:               740,
+				MinWidth:             420,
+				MinHeight:            540,
+				TitleBarStyle:        mygo.TitleBarHiddenInset,
+				TitleBarHeight:       titleBarHeight,
+				HideWindowButtons:    runtime.GOOS == "linux",
+				TrafficLightPosition: &mygo.Point{X: 16, Y: 22},
+				BackgroundColor:      platformWindowBgHex(initialDark),
+				StateKey:             "tailchat-zen-v1",
+				Content:              mygoui.View(app.View),
+			})
+			mu.Lock()
+			win = w
+			allWins = []*mygo.Window{w}
+			mu.Unlock()
+
+			app.SetWindow(w)
+			state.SetInvalidate(w.Invalidate)
+		}
+
+		applyWindowsBgAndStyle := func(dark bool) {
+			mu.Lock()
+			ws := append([]*mygo.Window(nil), allWins...)
+			mu.Unlock()
+			bgHex := platformWindowBgHex(dark)
+			for _, winItem := range ws {
+				if winItem == nil {
+					continue
+				}
+				_ = winItem.SetBackgroundColor(bgHex)
+				if dark {
+					winItem.SetWindowButtonsTheme(mygo.ThemeDark)
+				} else {
+					winItem.SetWindowButtonsTheme(mygo.ThemeLight)
+				}
+			}
+			if !isDesktopPlatform() {
+				if dark {
+					mygo.SystemBars.SetStyle(mygo.BarStyleLight)
+				} else {
+					mygo.SystemBars.SetStyle(mygo.BarStyleDark)
+				}
+			}
+		}
 
 		applyWindowAppearance := func(pref string, dark bool) {
 			src := nativeThemeSource(pref)
 			if mygo.Theme.Source() != src {
 				mygo.Theme.SetSource(src)
 			}
-			_ = w.SetBackgroundColor(platformWindowBgHex(dark))
-			if dark {
-				w.SetWindowButtonsTheme(mygo.ThemeDark)
-				if !isDesktopPlatform() {
-					mygo.SystemBars.SetStyle(mygo.BarStyleLight)
-				}
-			} else {
-				w.SetWindowButtonsTheme(mygo.ThemeLight)
-				if !isDesktopPlatform() {
-					mygo.SystemBars.SetStyle(mygo.BarStyleDark)
-				}
-			}
+			applyWindowsBgAndStyle(dark)
 		}
 		applyWindowAppearance(initialPref, initialDark)
 
@@ -197,39 +322,26 @@ func Run(api model.AppAPI, onReady func()) error {
 						sysDark := mygo.Theme.IsDark()
 						app.SetSystemDark(sysDark)
 						effDark := ResolveDarkMode(pref, sysDark)
-						_ = w.SetBackgroundColor(platformWindowBgHex(effDark))
-						if effDark {
-							w.SetWindowButtonsTheme(mygo.ThemeDark)
-							if !isDesktopPlatform() {
-								mygo.SystemBars.SetStyle(mygo.BarStyleLight)
-							}
-						} else {
-							w.SetWindowButtonsTheme(mygo.ThemeLight)
-							if !isDesktopPlatform() {
-								mygo.SystemBars.SetStyle(mygo.BarStyleDark)
-							}
-						}
+						applyWindowsBgAndStyle(effDark)
 					})
 					return
 				}
-				_ = w.SetBackgroundColor(platformWindowBgHex(dark))
-				if dark {
-					w.SetWindowButtonsTheme(mygo.ThemeDark)
-					if !isDesktopPlatform() {
-						mygo.SystemBars.SetStyle(mygo.BarStyleLight)
-					}
-				} else {
-					w.SetWindowButtonsTheme(mygo.ThemeLight)
-					if !isDesktopPlatform() {
-						mygo.SystemBars.SetStyle(mygo.BarStyleDark)
-					}
-				}
+				applyWindowsBgAndStyle(dark)
 			})
 		})
 
 		mygo.App.OnLocaleChanged(func(locale string) {
 			syncRuntimeLocale(locale)
-			w.Invalidate()
+			mu.Lock()
+			tabs := nativeTabs
+			mu.Unlock()
+			if tabs != nil {
+				ms := mobileTR(state.Locale())
+				tabs.SetTitle(mobileTabTransfer, ms.TabTransfer)
+				tabs.SetTitle(mobileTabDevices, ms.TabDevices)
+				tabs.SetTitle(mobileTabSettings, ms.TabSettings)
+			}
+			invalidateAll()
 		})
 
 		if runtime.GOOS == "linux" {
@@ -287,7 +399,7 @@ func Run(api model.AppAPI, onReady func()) error {
 		}
 
 		state.SetOnConfigChanged(func(cfg model.AppConfig) {
-			loc := ResolveLocale(cfg.Language)
+			loc := resolvedAppLocale(cfg.Language)
 			themePref := model.NormalizeTheme(cfg.Theme)
 			mygo.RunOnMain(func() {
 				mu.Lock()

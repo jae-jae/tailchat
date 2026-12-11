@@ -23,10 +23,17 @@ func (a *App) renderMobileDevicesTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 	t := tr(snap.Locale)
 	top, right, bottom, left := c.SafeArea()
 
+	topPad := top + 64
+	bottomPad := bottom + 112
+	if a.mobile.nativeTabs {
+		topPad = top + 10
+		bottomPad = bottom + 24
+	}
+
 	mygoui.Scroll(c.Key("mobile-devices-scroll")).Fill().Children(func() {
 		mygoui.Column(c).
 			FillWidth().
-			Padding(top+64, 20+right, bottom+112, 20+left).
+			Padding(topPad, 20+right, bottomPad, 20+left).
 			Gap(22).
 			Children(func() {
 				// Top 2-button pairing action row.

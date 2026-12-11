@@ -32,10 +32,14 @@ func (a *App) mobileChromeCanvasBg(p *zenPalette) mygoui.Color {
 }
 
 // applyMobileChrome styles floating mobile bars, pills, and orbs with platform-adaptive material:
-// iOS 26 Liquid Glass on MobileStyleIOSGlass and frosted backdrop blur on MobileStyleAndroidFrosted.
+// iOS 26 Clear Liquid Glass (transparent lens refraction + specular rim, zero milky frosting)
+// on MobileStyleIOSGlass, and frosted backdrop blur on MobileStyleAndroidFrosted.
 func (a *App) applyMobileChrome(el mygoui.Element, p *zenPalette, radius float32, interactive bool) mygoui.Element {
 	if a.resolvedMobileStyle() == MobileStyleIOSGlass {
-		return el.Radius(radius).Material(glass.Glass{Interactive: interactive})
+		return el.Radius(radius).Material(glass.Glass{
+			Style:       glass.Clear,
+			Interactive: interactive,
+		})
 	}
 
 	dark := p != nil && p.Dark
@@ -72,6 +76,12 @@ func (a *App) renderMobileScrollEdge(c *mygoui.Context, p *zenPalette, top bool,
 	if height <= 0 {
 		return
 	}
+	// On iOS Liquid Glass, let scrolling bubbles and photos pass directly under the Clear
+	// glass chrome (and native UIKit UITabBar) without an 85% opaque veil so optical lens
+	// refraction stays vividly visible.
+	if a.resolvedMobileStyle() == MobileStyleIOSGlass {
+		return
+	}
 	edge := mygoui.Box(c).
 		Absolute().
 		Left(0).
@@ -82,14 +92,6 @@ func (a *App) renderMobileScrollEdge(c *mygoui.Context, p *zenPalette, top bool,
 		edge.Top(0)
 	} else {
 		edge.Bottom(0)
-	}
-
-	if a.resolvedMobileStyle() == MobileStyleIOSGlass {
-		edge.Material(glass.ScrollEdge{
-			Bottom:     !top,
-			Background: a.mobileChromeCanvasBg(p),
-		})
-		return
 	}
 
 	angle := float32(180)

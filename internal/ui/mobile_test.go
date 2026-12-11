@@ -78,9 +78,15 @@ func TestMobileIOSGlassAndAndroidFrostedModes(t *testing.T) {
 			if app.mobile.activeTab != mobileTabSettings {
 				t.Fatalf("activeTab = %d, want %d", app.mobile.activeTab, mobileTabSettings)
 			}
-			// Desktop-only controls must stay hidden on mobile.
+			// Desktop-only controls and manual language switcher must stay hidden on mobile.
 			if tester.HasText("关闭窗口时最小化到系统托盘") || tester.HasText("检查更新") {
 				t.Fatalf("desktop-only settings must not appear on mobile Settings tab")
+			}
+			if tester.HasText("界面语言") || tester.HasText("语言") || tester.HasText("Language") {
+				t.Fatalf("mobile Settings must not expose a manual language switcher")
+			}
+			if !tester.HasText("TailChat") || !tester.HasText("局域网优先直连") {
+				t.Fatalf("expected redesigned TailChat hero and network controls on mobile Settings tab")
 			}
 
 			if err := tester.Click("传输"); err != nil {
@@ -149,6 +155,88 @@ func TestMobileLongUnbrokenTokenWrapsInsideViewport(t *testing.T) {
 	}
 }
 
+func TestMobileNativeTabsModeAndRedesignedSettings(t *testing.T) {
+	api := newMockAppAPI()
+	api.config.Theme = model.ThemeLight
+	state := NewState(api)
+	state.RefreshAll()
+	app := NewApp(state)
+	app.SetMobileStyle(MobileStyleIOSGlass)
+	app.SetNativeTabs(true)
+	app.runAsync = func(fn func()) { fn() }
+
+	// Tab 0: Transfer (native Large Title top inset = 114, native Liquid Glass UITabBar bottom inset = 83).
+	app.SetActiveMobileTab(mobileTabTransfer)
+	t0 := mygoui.NewTester(app.ViewForMobileTab(mobileTabTransfer), 402, 874)
+	t0.SetInsets(114, 0, 83, 0)
+	t0.Frame()
+	if t0.HasText("粘贴剪贴板") || t0.HasText("Paste Clipboard") {
+		t.Fatalf("native-tabs Transfer must not show clipboard button")
+	}
+	if _, hasCustomTab := t0.Find("设备"); hasCustomTab {
+		t.Fatalf("native-tabs mode must not draw duplicate custom bottom tab bar")
+	}
+	if _, hasScan := t0.Find("扫码配对"); !hasScan {
+		t.Fatalf("native-tabs Transfer should expose top Scan QR glass orb")
+	}
+
+	// Tab 1: Devices
+	app.SetActiveMobileTab(mobileTabDevices)
+	t1 := mygoui.NewTester(app.ViewForMobileTab(mobileTabDevices), 402, 874)
+	t1.SetInsets(114, 0, 83, 0)
+	t1.Frame()
+	if !t1.HasText("扫码配对") || !t1.HasText("出示二维码") {
+		t.Fatalf("native-tabs Devices should show Scan QR and My QR actions")
+	}
+
+	// Tab 2: Settings (no language switcher + tactile 3-tile appearance selector)
+	app.SetActiveMobileTab(mobileTabSettings)
+	t2 := mygoui.NewTester(app.ViewForMobileTab(mobileTabSettings), 402, 874)
+	t2.SetInsets(114, 0, 83, 0)
+	t2.Frame()
+	if t2.HasText("语言") || t2.HasText("界面语言") || t2.HasText("Language") {
+		t.Fatalf("native-tabs Settings must not show language switcher")
+	}
+	if !t2.HasText("TailChat") || !t2.HasText("浅色") || !t2.HasText("深色") {
+		t.Fatalf("expected TailChat hero and 3-tile appearance picker on Settings tab")
+	}
+	if err := t2.Click("深色"); err != nil {
+		t.Fatalf("click Dark theme tile: %v", err)
+	}
+	t2.Frame()
+	if got := state.Config().Theme; got != model.ThemeDark {
+		t.Fatalf("theme config = %q, want %q after clicking Dark tile", got, model.ThemeDark)
+	}
+}
+
+func TestMobileAutoLocaleFallbackEnglish(t *testing.T) {
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_MESSAGES", "")
+	t.Setenv("LANG", "")
+	t.Setenv("LANGUAGE", "")
+	origPlatform := platformLocaleDetector
+	platformLocaleDetector = func() string { return "" }
+	t.Cleanup(func() {
+		platformLocaleDetector = origPlatform
+		SetRuntimeSystemLocale("")
+	})
+
+	SetRuntimeSystemLocale("zh-Hans-CN")
+	if got := ResolveLocale(model.LanguageAuto); got != LocaleZH {
+		t.Fatalf("zh-Hans-CN resolved to %q, want %q", got, LocaleZH)
+	}
+
+	SetRuntimeSystemLocale("ja-JP")
+	if got := ResolveLocale(model.LanguageAuto); got != LocaleEN {
+		t.Fatalf("ja-JP should fall back to English, got %q", got)
+	}
+
+	SetRuntimeSystemLocale("")
+	if got := ResolveLocale(model.LanguageAuto); got != LocaleEN {
+		t.Fatalf("empty system locale should fall back to English, got %q", got)
+	}
+}
+
 func TestMobileRenderAuditSnapshotsOptional(t *testing.T) {
 	outDir := os.Getenv("TAILCHAT_MOBILE_SHOTS_DIR")
 	if outDir == "" {
@@ -159,25 +247,48 @@ func TestMobileRenderAuditSnapshotsOptional(t *testing.T) {
 	}
 
 	shots := []struct {
-		name  string
-		style MobileStyle
-		dark  bool
-		tab   int
-		sheet bool
+		name       string
+		style      MobileStyle
+		nativeTabs bool
+		dark       bool
+		tab        int
+		sheet      bool
 	}{
-		{"ios-glass-light-transfer.png", MobileStyleIOSGlass, false, mobileTabTransfer, false},
-		{"ios-glass-dark-transfer.png", MobileStyleIOSGlass, true, mobileTabTransfer, false},
-		{"ios-glass-light-devices.png", MobileStyleIOSGlass, false, mobileTabDevices, false},
-		{"ios-glass-light-settings.png", MobileStyleIOSGlass, false, mobileTabSettings, false},
-		{"ios-glass-light-qrsheet.png", MobileStyleIOSGlass, false, mobileTabDevices, true},
-		{"android-frosted-light-transfer.png", MobileStyleAndroidFrosted, false, mobileTabTransfer, false},
-		{"android-frosted-dark-transfer.png", MobileStyleAndroidFrosted, true, mobileTabTransfer, false},
+		{"ios-native-light-transfer.png", MobileStyleIOSGlass, true, false, mobileTabTransfer, false},
+		{"ios-native-dark-transfer.png", MobileStyleIOSGlass, true, true, mobileTabTransfer, false},
+		{"ios-native-light-devices.png", MobileStyleIOSGlass, true, false, mobileTabDevices, false},
+		{"ios-native-light-settings.png", MobileStyleIOSGlass, true, false, mobileTabSettings, false},
+		{"ios-native-dark-settings.png", MobileStyleIOSGlass, true, true, mobileTabSettings, false},
+		{"android-frosted-light-transfer.png", MobileStyleAndroidFrosted, false, false, mobileTabTransfer, false},
+		{"android-frosted-dark-settings.png", MobileStyleAndroidFrosted, false, true, mobileTabSettings, false},
 	}
 
 	for _, sc := range shots {
-		app, _, tester := newMobileTestApp(t, sc.style, sc.dark)
+		api := newMockAppAPI()
+		if sc.dark {
+			api.config.Theme = model.ThemeDark
+		} else {
+			api.config.Theme = model.ThemeLight
+		}
+		state := NewState(api)
+		state.RefreshAll()
+		app := NewApp(state)
+		app.SetMobileStyle(sc.style)
+		app.SetNativeTabs(sc.nativeTabs)
+		app.SetActiveMobileTab(sc.tab)
+		app.runAsync = func(fn func()) { fn() }
+
+		viewFn := app.View
+		if sc.nativeTabs {
+			viewFn = app.ViewForMobileTab(sc.tab)
+		}
+		tester := mygoui.NewTester(viewFn, 402, 874)
 		tester.SetScale(2)
-		app.mobile.activeTab = sc.tab
+		if sc.nativeTabs {
+			tester.SetInsets(114, 0, 83, 0)
+		} else {
+			tester.SetInsets(59, 0, 34, 0)
+		}
 		if sc.sheet {
 			app.openMobileQRSheet(0)
 			tester.Frame()

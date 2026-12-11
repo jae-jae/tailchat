@@ -356,9 +356,10 @@ func (s *State) Config() model.AppConfig {
 	return s.config.Clone()
 }
 
-// Locale returns the resolved UI Locale for the active AppConfig.Language preference.
+// Locale returns the resolved UI Locale. Mobile platforms always follow the OS
+// system language (falling back to English); desktop honors AppConfig.Language.
 func (s *State) Locale() Locale {
-	return ResolveLocale(s.Config().Language)
+	return resolvedAppLocale(s.Config().Language)
 }
 
 // SetToast displays a transient status or error banner in the UI.
@@ -439,7 +440,7 @@ func (s *State) Snapshot() ViewSnapshot {
 		transfers[k] = v
 	}
 
-	loc := ResolveLocale(s.config.Language)
+	loc := resolvedAppLocale(s.config.Language)
 	connTxt := formatConnectivityLabel(loc, onlineCount, hasCustomDirect, hasLANDirect, hasP2PDirect, hasDERP)
 
 	toastTxt := s.toastText

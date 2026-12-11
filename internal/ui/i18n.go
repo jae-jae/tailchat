@@ -51,6 +51,15 @@ func SetRuntimeSystemLocale(tags ...string) {
 	systemLocaleMu.Unlock()
 }
 
+// resolvedAppLocale resolves the active app locale. Mobile platforms always follow
+// the OS system language (falling back to English), while desktop honors user preference.
+func resolvedAppLocale(pref string) Locale {
+	if !isDesktopPlatform() {
+		return ResolveLocale(model.LanguageAuto)
+	}
+	return ResolveLocale(pref)
+}
+
 // ResolveLocale resolves a user language preference ("auto", "en", "zh") to a concrete UI Locale.
 // Unknown values default to "auto"; unsupported system locales fall back to English (LocaleEN).
 func ResolveLocale(pref string) Locale {

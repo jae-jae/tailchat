@@ -33,6 +33,7 @@ const (
 // mobileState holds interactive UI state exclusive to the mobile experience.
 type mobileState struct {
 	styleOverride MobileStyle
+	nativeTabs    bool
 
 	activeTab int // 0 = Transfer, 1 = Devices, 2 = Settings
 
@@ -60,6 +61,27 @@ type mobileState struct {
 // SetMobileStyle overrides the runtime mobile/desktop presentation mode (used by tests & previews).
 func (a *App) SetMobileStyle(style MobileStyle) {
 	a.mobile.styleOverride = style
+}
+
+// SetNativeTabs toggles native OS tab-bar hosting (iOS UIKit UITabBarController via mygo.NewTabs).
+func (a *App) SetNativeTabs(enabled bool) {
+	a.mobile.nativeTabs = enabled
+}
+
+// SetActiveMobileTab records which mobile tab is currently focused (kept in sync with mygo.Tabs.OnSelect).
+func (a *App) SetActiveMobileTab(tab int) {
+	if tab < mobileTabTransfer || tab > mobileTabSettings {
+		return
+	}
+	a.mobile.activeTab = tab
+}
+
+// ViewForMobileTab returns a mygo/ui view callback pinned to a specific mobile tab index,
+// used when each tab is hosted in its own native UIKit window via mygo.NewTabs.
+func (a *App) ViewForMobileTab(tab int) func(*mygoui.Context) {
+	return func(c *mygoui.Context) {
+		a.renderViewWithMobileTab(c, tab)
+	}
 }
 
 // resolvedMobileStyle returns the effective platform presentation style.
@@ -204,17 +226,21 @@ type mobileStrings struct {
 	DirectAddrHint  string
 	Save            string
 	Saved           string
-	Appearance      string
-	Language        string
-	Network         string
-	About           string
-	AutoLANDirect   string
-	ClearHistory    string
-	PullRefreshing  string
-	EmptyTitle      string
-	EmptySubtitle   string
-	NoDevices       string
-	QRScanning      string
+	Appearance        string
+	Network           string
+	DataSection       string
+	About             string
+	AutoLANDirect     string
+	AutoLANDirectSub  string
+	CustomDERPSubOff  string
+	ClearHistory      string
+	ClearHistorySub   string
+	SettingsFooter    string
+	PullRefreshing    string
+	EmptyTitle        string
+	EmptySubtitle     string
+	NoDevices         string
+	QRScanning        string
 }
 
 func mobileTR(loc Locale) mobileStrings {
@@ -246,17 +272,21 @@ func mobileTR(loc Locale) mobileStrings {
 			DirectAddrHint: "自定义 IP:端口",
 			Save:           "保存",
 			Saved:          "已保存",
-			Appearance:     "外观",
-			Language:       "语言",
-			Network:        "网络与直连",
-			About:          "关于",
-			AutoLANDirect:  "局域网优先直连",
-			ClearHistory:   "清空本地记录",
-			PullRefreshing: "正在刷新...",
-			EmptyTitle:     "开始跨设备快传",
-			EmptySubtitle:  "点右下角扫码配对电脑，即可直传文字与文件",
-			NoDevices:      "尚未配对任何设备",
-			QRScanning:     "正在打开相机...",
+			Appearance:       "外观",
+			Network:          "网络与传输",
+			DataSection:      "数据与存储",
+			About:            "关于",
+			AutoLANDirect:    "局域网优先直连",
+			AutoLANDirectSub: "同一局域网下直连，传输更快",
+			CustomDERPSubOff: "使用默认中继节点",
+			ClearHistory:     "清空本地记录",
+			ClearHistorySub:  "仅清除本机消息与文件缓存",
+			SettingsFooter:   "TailChat · 端到端加密跨设备直传",
+			PullRefreshing:   "正在刷新...",
+			EmptyTitle:       "开始跨设备快传",
+			EmptySubtitle:    "点扫码配对电脑，即可直传文字与文件",
+			NoDevices:        "尚未配对任何设备",
+			QRScanning:       "正在打开相机...",
 		}
 	}
 	return mobileStrings{
@@ -276,27 +306,31 @@ func mobileTR(loc Locale) mobileStrings {
 			}
 			return itoaSmall(n) + " online"
 		},
-		OfflineLabel:   "Offline",
-		PairedSection:  "Paired Devices",
-		Copy:           "Copy",
-		SaveFile:       "Open / Save",
-		Delete:         "Delete",
-		Cancel:         "Cancel",
-		ConfirmClear:   "Clear All History",
-		DirectAddrHint: "Custom IP:Port",
-		Save:           "Save",
-		Saved:          "Saved",
-		Appearance:     "Appearance",
-		Language:       "Language",
-		Network:        "Network & Direct",
-		About:          "About",
-		AutoLANDirect:  "Prefer LAN Direct",
-		ClearHistory:   "Clear Local History",
-		PullRefreshing: "Refreshing...",
-		EmptyTitle:     "Ready to Transfer",
-		EmptySubtitle:  "Tap the scan button to pair a computer and transfer files",
-		NoDevices:      "No paired devices yet",
-		QRScanning:     "Opening camera...",
+		OfflineLabel:     "Offline",
+		PairedSection:    "Paired Devices",
+		Copy:             "Copy",
+		SaveFile:         "Open / Save",
+		Delete:           "Delete",
+		Cancel:           "Cancel",
+		ConfirmClear:     "Clear All History",
+		DirectAddrHint:   "Custom IP:Port",
+		Save:             "Save",
+		Saved:            "Saved",
+		Appearance:       "Appearance",
+		Network:          "Network & Transfer",
+		DataSection:      "Data & Storage",
+		About:            "About",
+		AutoLANDirect:    "Prefer LAN Direct",
+		AutoLANDirectSub: "Faster direct transfer on the same LAN",
+		CustomDERPSubOff: "Using default relay nodes",
+		ClearHistory:     "Clear Local History",
+		ClearHistorySub:  "Remove cached messages on this device",
+		SettingsFooter:   "TailChat · Encrypted P2P File Transfer",
+		PullRefreshing:   "Refreshing...",
+		EmptyTitle:       "Ready to Transfer",
+		EmptySubtitle:    "Tap Scan QR to pair a computer and transfer files",
+		NoDevices:        "No paired devices yet",
+		QRScanning:       "Opening camera...",
 	}
 }
 
