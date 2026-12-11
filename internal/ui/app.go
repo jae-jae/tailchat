@@ -103,8 +103,12 @@ type App struct {
 	hasAppliedTheme     bool
 	onAppearanceChanged func(pref string, dark bool)
 
+	// Mobile-exclusive layout & interactive state (iOS Liquid Glass / Android Frosted).
+	mobile mobileState
+
 	// Platform integration hooks (overridable in headless tests).
 	runAsync           func(fn func())
+	scanQRCode         func(ctx context.Context) (string, error)
 	winMinimize        func()
 	winToggleMaximize  func()
 	winIsMaximized     func() bool
@@ -301,6 +305,7 @@ func (a *App) invalidate() {
 
 // drainPendingAsync applies results staged by background goroutines onto UI-thread fields.
 func (a *App) drainPendingAsync() {
+	a.drainMobileAsync()
 	a.asyncMu.Lock()
 	joinDone := a.pendingJoinDone
 	joinErr := a.pendingJoinErr
@@ -529,6 +534,11 @@ func (a *App) View(c *mygoui.Context) {
 	a.appearanceMu.Unlock()
 	if notifyAppearance != nil {
 		notifyAppearance(themePref, dark)
+	}
+
+	if a.isMobileMode() {
+		a.renderMobileView(c, snap, p)
+		return
 	}
 
 	// Global window shortcuts.

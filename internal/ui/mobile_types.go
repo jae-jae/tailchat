@@ -1,0 +1,323 @@
+package ui
+
+import (
+	"context"
+	"runtime"
+	"strings"
+
+	mygoui "github.com/egoist/mygo/ui"
+
+	"tailchat/internal/model"
+)
+
+// MobileStyle controls which mobile UI presentation and chrome material are rendered.
+type MobileStyle uint8
+
+const (
+	// MobileStyleAuto selects iOS Liquid Glass on ios, Android Frosted Blur on android, and Desktop elsewhere.
+	MobileStyleAuto MobileStyle = iota
+	// MobileStyleDesktop forces the desktop Zen Popover UI.
+	MobileStyleDesktop
+	// MobileStyleIOSGlass renders the mobile UI with iOS 26 Liquid Glass chrome (plugins/glass Glass + ScrollEdge).
+	MobileStyleIOSGlass
+	// MobileStyleAndroidFrosted renders the mobile UI with Android frosted translucent blur chrome (plugins/glass Blur).
+	MobileStyleAndroidFrosted
+)
+
+const (
+	mobileTabTransfer = 0
+	mobileTabDevices  = 1
+	mobileTabSettings = 2
+)
+
+// mobileState holds interactive UI state exclusive to the mobile experience.
+type mobileState struct {
+	styleOverride MobileStyle
+
+	activeTab int // 0 = Transfer, 1 = Devices, 2 = Settings
+
+	qrSheetOpen bool
+	qrSheetTab  int // 0 = My QR, 1 = Paste Code
+
+	actionSheetOpen bool
+	actionSheetMsg  *model.Message
+
+	clearSheetOpen bool
+
+	refreshState mygoui.RefreshState
+
+	// Async QR scan result handoff (protected by App.asyncMu).
+	scanning        bool
+	pendingScanDone bool
+	pendingScanCode string
+	pendingScanErr  string
+	pendingScanFall bool // true when native scanner is unavailable -> open Paste tab
+
+	// Mobile settings draft initialization tracking.
+	settingsDraftReady bool
+}
+
+// SetMobileStyle overrides the runtime mobile/desktop presentation mode (used by tests & previews).
+func (a *App) SetMobileStyle(style MobileStyle) {
+	a.mobile.styleOverride = style
+}
+
+// resolvedMobileStyle returns the effective platform presentation style.
+func (a *App) resolvedMobileStyle() MobileStyle {
+	if a.mobile.styleOverride != MobileStyleAuto {
+		return a.mobile.styleOverride
+	}
+	switch runtime.GOOS {
+	case "ios":
+		return MobileStyleIOSGlass
+	case "android":
+		return MobileStyleAndroidFrosted
+	default:
+		return MobileStyleDesktop
+	}
+}
+
+// isMobileMode reports whether App.View should render the mobile shell instead of desktop Zen Popover.
+func (a *App) isMobileMode() bool {
+	s := a.resolvedMobileStyle()
+	return s == MobileStyleIOSGlass || s == MobileStyleAndroidFrosted
+}
+
+// openMobileQRSheet opens the mobile QR pairing bottom sheet on the chosen tab (0=My QR, 1=Paste Code).
+func (a *App) openMobileQRSheet(tab int) {
+	a.mobile.qrSheetTab = tab
+	a.mobile.qrSheetOpen = true
+	a.pairErr = ""
+	if tab == 0 {
+		a.startPairingCodeGeneration(false, false)
+	}
+}
+
+// startMobileQRScan triggers the native camera QR scanner; if unavailable, opens the Paste Code sheet gracefully.
+func (a *App) startMobileQRScan() {
+	if a.mobile.scanning {
+		return
+	}
+	if a.scanQRCode == nil {
+		a.openMobileQRSheet(1)
+		return
+	}
+	a.mobile.scanning = true
+	scanFn := a.scanQRCode
+	a.runAsync(func() {
+		code, err := scanFn(context.Background())
+		a.asyncMu.Lock()
+		a.mobile.pendingScanDone = true
+		a.mobile.pendingScanCode = strings.TrimSpace(code)
+		if err != nil {
+			a.mobile.pendingScanErr = err.Error()
+			// Treat unavailable scanner as graceful fallback to Paste Code tab.
+			if strings.Contains(strings.ToLower(err.Error()), "unavailable") {
+				a.mobile.pendingScanFall = true
+			}
+		} else {
+			a.mobile.pendingScanErr = ""
+			a.mobile.pendingScanFall = false
+		}
+		a.asyncMu.Unlock()
+		a.state.notifyInvalidate()
+	})
+}
+
+// drainMobileAsync applies completed mobile background results on the UI thread.
+func (a *App) drainMobileAsync() {
+	a.asyncMu.Lock()
+	scanDone := a.mobile.pendingScanDone
+	scanCode := a.mobile.pendingScanCode
+	scanErr := a.mobile.pendingScanErr
+	scanFall := a.mobile.pendingScanFall
+	if scanDone {
+		a.mobile.pendingScanDone = false
+		a.mobile.pendingScanCode = ""
+		a.mobile.pendingScanErr = ""
+		a.mobile.pendingScanFall = false
+	}
+	a.asyncMu.Unlock()
+
+	if !scanDone {
+		return
+	}
+	a.mobile.scanning = false
+	if scanFall {
+		a.openMobileQRSheet(1)
+		return
+	}
+	if scanErr != "" {
+		if !strings.Contains(strings.ToLower(scanErr), "cancel") {
+			a.state.SetToast(scanErr, true)
+		}
+		return
+	}
+	if scanCode != "" {
+		a.joinCodeInput = scanCode
+		a.submitPairingJoin(scanCode)
+	}
+}
+
+// submitPairingJoin parses and joins a pairing code asynchronously (reused by mobile scan & paste).
+func (a *App) submitPairingJoin(rawCode string) {
+	code := strings.TrimSpace(rawCode)
+	if code == "" || a.joining {
+		return
+	}
+	a.joining = true
+	a.pairErr = ""
+	a.runAsync(func() {
+		err := a.state.JoinWithPairingCode(context.Background(), code)
+		a.asyncMu.Lock()
+		a.pendingJoinDone = true
+		if err != nil {
+			a.pendingJoinErr = err.Error()
+		} else {
+			a.pendingJoinErr = ""
+		}
+		a.asyncMu.Unlock()
+		a.state.notifyInvalidate()
+	})
+}
+
+// mobileStrings holds concise localized strings tailored for the mobile UI.
+type mobileStrings struct {
+	TabTransfer     string
+	TabDevices      string
+	TabSettings     string
+	ScanPair        string
+	ShowMyQR        string
+	PastePairCode   string
+	MyQRTitle       string
+	JoinByCodeTitle string
+	InputPlaceholder string
+	SearchPlaceholder string
+	OnlineCount     func(n int) string
+	OfflineLabel    string
+	PairedSection   string
+	Copy            string
+	SaveFile        string
+	Delete          string
+	Cancel          string
+	ConfirmClear    string
+	DirectAddrHint  string
+	Save            string
+	Saved           string
+	Appearance      string
+	Language        string
+	Network         string
+	About           string
+	AutoLANDirect   string
+	ClearHistory    string
+	PullRefreshing  string
+	EmptyTitle      string
+	EmptySubtitle   string
+	NoDevices       string
+	QRScanning      string
+}
+
+func mobileTR(loc Locale) mobileStrings {
+	if loc == LocaleZH {
+		return mobileStrings{
+			TabTransfer:       "传输",
+			TabDevices:        "设备",
+			TabSettings:       "设置",
+			ScanPair:          "扫码配对",
+			ShowMyQR:          "出示二维码",
+			PastePairCode:     "输入配对码",
+			MyQRTitle:         "本机二维码",
+			JoinByCodeTitle:   "输入配对码",
+			InputPlaceholder:  "发送文字或文件",
+			SearchPlaceholder: "搜索记录",
+			OnlineCount: func(n int) string {
+				if n <= 0 {
+					return "离线"
+				}
+				return strings.TrimSpace(strings.ReplaceAll("N 在线", "N", itoaSmall(n)))
+			},
+			OfflineLabel:   "离线",
+			PairedSection:  "已配对",
+			Copy:           "复制",
+			SaveFile:       "打开 / 保存",
+			Delete:         "删除",
+			Cancel:         "取消",
+			ConfirmClear:   "确认清空全部记录",
+			DirectAddrHint: "自定义 IP:端口",
+			Save:           "保存",
+			Saved:          "已保存",
+			Appearance:     "外观",
+			Language:       "语言",
+			Network:        "网络与直连",
+			About:          "关于",
+			AutoLANDirect:  "局域网优先直连",
+			ClearHistory:   "清空本地记录",
+			PullRefreshing: "正在刷新...",
+			EmptyTitle:     "开始跨设备快传",
+			EmptySubtitle:  "点右下角扫码配对电脑，即可直传文字与文件",
+			NoDevices:      "尚未配对任何设备",
+			QRScanning:     "正在打开相机...",
+		}
+	}
+	return mobileStrings{
+		TabTransfer:       "Transfer",
+		TabDevices:        "Devices",
+		TabSettings:       "Settings",
+		ScanPair:          "Scan QR",
+		ShowMyQR:          "My QR",
+		PastePairCode:     "Paste Code",
+		MyQRTitle:         "My QR Code",
+		JoinByCodeTitle:   "Enter Pairing Code",
+		InputPlaceholder:  "Message or file",
+		SearchPlaceholder: "Search",
+		OnlineCount: func(n int) string {
+			if n <= 0 {
+				return "Offline"
+			}
+			return itoaSmall(n) + " online"
+		},
+		OfflineLabel:   "Offline",
+		PairedSection:  "Paired Devices",
+		Copy:           "Copy",
+		SaveFile:       "Open / Save",
+		Delete:         "Delete",
+		Cancel:         "Cancel",
+		ConfirmClear:   "Clear All History",
+		DirectAddrHint: "Custom IP:Port",
+		Save:           "Save",
+		Saved:          "Saved",
+		Appearance:     "Appearance",
+		Language:       "Language",
+		Network:        "Network & Direct",
+		About:          "About",
+		AutoLANDirect:  "Prefer LAN Direct",
+		ClearHistory:   "Clear Local History",
+		PullRefreshing: "Refreshing...",
+		EmptyTitle:     "Ready to Transfer",
+		EmptySubtitle:  "Tap the scan button to pair a computer and transfer files",
+		NoDevices:      "No paired devices yet",
+		QRScanning:     "Opening camera...",
+	}
+}
+
+func itoaSmall(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [16]byte
+	i := len(buf)
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}
