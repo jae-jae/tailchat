@@ -29,7 +29,12 @@
   },
   "ios": {
     "minimumSystemVersion": "17.0",
-    "backgroundModes": ["fetch", "processing"]
+    "distribution": "app-store",
+    "backgroundModes": ["fetch", "processing"],
+    "infoPlist": {
+      "BGTaskSchedulerPermittedIdentifiers": ["dev.tailchat.app.sync"],
+      "NSLocalNetworkUsageDescription": "TailChat uses the local network to discover and directly transfer messages and files with paired devices on the same LAN."
+    }
   },
   "android": {
     "minSdk": 26,

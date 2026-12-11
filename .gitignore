@@ -16,4 +16,5 @@ tmp/
 /tailchat
 /tailchat-headless
 .ryugi/
+.artideck/
 .mygo/
