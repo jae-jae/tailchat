@@ -3,8 +3,10 @@ package mobilebridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +20,8 @@ type fakeNative struct {
 	calls     []string
 	handlers  map[string]func([]byte)
 	outbox    []SharePayload
+	scanReply scanQRCodeReply
+	scanErr   error
 }
 
 func newFakeNative(available bool) *fakeNative {
@@ -37,6 +41,18 @@ func (f *fakeNative) Call(_ context.Context, method string, args, reply any) err
 		if dst, ok := reply.(*[]SharePayload); ok {
 			*dst = append([]SharePayload(nil), f.outbox...)
 			f.outbox = nil
+		}
+	}
+	if method == "scanQRCode" {
+		if f.scanErr != nil {
+			return f.scanErr
+		}
+		if reply != nil {
+			raw, err := json.Marshal(f.scanReply)
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(raw, reply)
 		}
 	}
 	return nil
@@ -286,4 +302,113 @@ func TestDrainOutboxDir(t *testing.T) {
 	if _, err := os.Stat(itemDir); !os.IsNotExist(err) {
 		t.Fatalf("expected consumed item directory to be removed")
 	}
+}
+
+func TestScanQRCodeUnavailableOnDesktop(t *testing.T) {
+	nat := newFakeNative(false)
+	code, err := scanQRCodeWith(context.Background(), nat)
+	if !errors.Is(err, ErrScannerUnavailable) {
+		t.Fatalf("expected ErrScannerUnavailable, got code=%q err=%v", code, err)
+	}
+	if calls := nat.recordedCalls(); len(calls) != 0 {
+		t.Fatalf("expected zero native calls when unavailable, got %v", calls)
+	}
+
+	// Top-level ScanQRCode should also safely return ErrScannerUnavailable on desktop.
+	code, err = ScanQRCode(context.Background())
+	if !errors.Is(err, ErrScannerUnavailable) {
+		t.Fatalf("expected top-level ScanQRCode ErrScannerUnavailable on desktop, got code=%q err=%v", code, err)
+	}
+}
+
+func TestScanQRCodeSuccess(t *testing.T) {
+	nat := newFakeNative(true)
+	nat.scanReply = scanQRCodeReply{Code: "  tailchat-pair://v1?id=node1&token=secret123  "}
+
+	code, err := scanQRCodeWith(context.Background(), nat)
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if code != "tailchat-pair://v1?id=node1&token=secret123" {
+		t.Fatalf("unexpected decoded QR code: %q", code)
+	}
+	if calls := nat.recordedCalls(); len(calls) != 1 || calls[0] != "scanQRCode" {
+		t.Fatalf("expected [scanQRCode], got %v", calls)
+	}
+}
+
+func TestScanQRCodeCancelled(t *testing.T) {
+	cases := []struct {
+		name  string
+		reply scanQRCodeReply
+		err   error
+	}{
+		{
+			name:  "cancelled flag",
+			reply: scanQRCodeReply{Cancelled: true},
+		},
+		{
+			name:  "empty payload",
+			reply: scanQRCodeReply{Code: "   "},
+		},
+		{
+			name: "cancelled error british spelling",
+			err:  errors.New("Cancelled: user tapped close"),
+		},
+		{
+			name: "canceled error us spelling",
+			err:  errors.New("scan canceled by user"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			nat := newFakeNative(true)
+			nat.scanReply = tc.reply
+			nat.scanErr = tc.err
+
+			code, err := scanQRCodeWith(context.Background(), nat)
+			if !errors.Is(err, ErrScanCancelled) {
+				t.Fatalf("expected ErrScanCancelled, got code=%q err=%v", code, err)
+			}
+		})
+	}
+}
+
+func TestScanQRCodeNativeErrors(t *testing.T) {
+	t.Run("native unavailable error", func(t *testing.T) {
+		nat := newFakeNative(true)
+		nat.scanErr = errors.New("Unavailable: Camera permission denied")
+
+		_, err := scanQRCodeWith(context.Background(), nat)
+		if !errors.Is(err, ErrScannerUnavailable) {
+			t.Fatalf("expected ErrScannerUnavailable, got %v", err)
+		}
+	})
+
+	t.Run("unsupported error", func(t *testing.T) {
+		nat := newFakeNative(true)
+		nat.scanErr = errors.ErrUnsupported
+
+		_, err := scanQRCodeWith(context.Background(), nat)
+		if !errors.Is(err, ErrScannerUnavailable) {
+			t.Fatalf("expected ErrScannerUnavailable, got %v", err)
+		}
+	})
+
+	t.Run("native camera error preserved", func(t *testing.T) {
+		nat := newFakeNative(true)
+		nat.scanErr = errors.New("CameraError: capture session failed")
+
+		_, err := scanQRCodeWith(context.Background(), nat)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if errors.Is(err, ErrScannerUnavailable) || errors.Is(err, ErrScanCancelled) {
+			t.Fatalf("expected raw camera error, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "capture session failed") {
+			t.Fatalf("unexpected error message: %v", err)
+		}
+	})
 }

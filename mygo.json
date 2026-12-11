@@ -33,7 +33,8 @@
     "backgroundModes": ["fetch", "processing"],
     "infoPlist": {
       "BGTaskSchedulerPermittedIdentifiers": ["dev.tailchat.app.sync"],
-      "NSLocalNetworkUsageDescription": "TailChat uses the local network to discover and directly transfer messages and files with paired devices on the same LAN."
+      "NSLocalNetworkUsageDescription": "TailChat uses the local network to discover and directly transfer messages and files with paired devices on the same LAN.",
+      "NSCameraUsageDescription": "TailChat uses the camera to scan pairing QR codes from your other devices."
     }
   },
   "android": {
@@ -41,7 +42,8 @@
     "permissions": [
       "FOREGROUND_SERVICE",
       "FOREGROUND_SERVICE_DATA_SYNC",
-      "POST_NOTIFICATIONS"
+      "POST_NOTIFICATIONS",
+      "CAMERA"
     ]
   }
 }

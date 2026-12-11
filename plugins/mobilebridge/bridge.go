@@ -3,6 +3,7 @@ package mobilebridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -14,6 +15,14 @@ import (
 	"github.com/egoist/mygo"
 
 	"tailchat/internal/model"
+)
+
+var (
+	// ErrScannerUnavailable indicates the native camera QR scanner is unavailable
+	// (desktop build, simulator, missing camera hardware, or denied permission).
+	ErrScannerUnavailable = errors.New("mobilebridge: QR scanner unavailable on this platform")
+	// ErrScanCancelled indicates the user cancelled or dismissed the QR scanner.
+	ErrScanCancelled = errors.New("mobilebridge: QR scan cancelled")
 )
 
 const (
@@ -62,6 +71,47 @@ func (a mygoNativeAdapter) Call(ctx context.Context, method string, args, reply 
 }
 func (a mygoNativeAdapter) On(name string, fn func(data []byte)) func() {
 	return a.p.On(name, fn)
+}
+
+type scanQRCodeReply struct {
+	Code      string `json:"code"`
+	Cancelled bool   `json:"cancelled"`
+}
+
+// ScanQRCode launches the native camera QR code scanner on iOS/Android and returns the decoded QR payload.
+func ScanQRCode(ctx context.Context) (string, error) {
+	return scanQRCodeWith(ctx, mygoNativeAdapter{p: mygo.Native(PluginID)})
+}
+
+func scanQRCodeWith(ctx context.Context, native nativeTransport) (string, error) {
+	if native == nil || !native.Available() {
+		return "", ErrScannerUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var resp scanQRCodeReply
+	if err := native.Call(ctx, "scanQRCode", nil, &resp); err != nil {
+		if errors.Is(err, errors.ErrUnsupported) {
+			return "", ErrScannerUnavailable
+		}
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "cancelled") || strings.Contains(lower, "canceled") {
+			return "", ErrScanCancelled
+		}
+		if strings.Contains(lower, "unavailable") {
+			return "", ErrScannerUnavailable
+		}
+		return "", err
+	}
+	if resp.Cancelled {
+		return "", ErrScanCancelled
+	}
+	code := strings.TrimSpace(resp.Code)
+	if code == "" {
+		return "", ErrScanCancelled
+	}
+	return code, nil
 }
 
 // Controller bridges model.AppAPI lifecycle and transfer events with native iOS/Android

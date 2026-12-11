@@ -7,7 +7,8 @@
       "permissions": [
         "FOREGROUND_SERVICE",
         "FOREGROUND_SERVICE_DATA_SYNC",
-        "POST_NOTIFICATIONS"
+        "POST_NOTIFICATIONS",
+        "CAMERA"
       ],
       "application": [
         "<service android:name=\"dev.mygo.TransferForegroundService\" android:exported=\"false\" android:foregroundServiceType=\"dataSync\" />",
@@ -17,7 +18,7 @@
     "ios": {
       "sources": ["ios/*.swift"],
       "class": "MobileBridgePlugin",
-      "frameworks": ["UIKit", "Foundation"],
+      "frameworks": ["UIKit", "Foundation", "AVFoundation"],
       "entitlements": {
         "com.apple.security.application-groups": ["group.dev.tailchat.shared"]
       }

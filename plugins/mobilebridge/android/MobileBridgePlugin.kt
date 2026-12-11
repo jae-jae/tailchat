@@ -92,6 +92,12 @@ class MobileBridgePlugin : MyGoPlugin {
                 reply.success(drained)
             }
 
+            "scanQRCode" -> {
+                // MyGo's stock Android Gradle project does not bundle ZXing or MLKit barcode
+                // decoding libraries. Report Unavailable so Go falls back cleanly to Paste Code.
+                reply.failure(PluginFailure("Unavailable", "QR scanner unavailable on Android"))
+            }
+
             else -> reply.failure(PluginFailure("UnknownMethod", method))
         }
     }
