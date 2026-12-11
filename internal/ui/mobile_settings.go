@@ -70,17 +70,13 @@ func (a *App) renderMobileSettingsTab(c *mygoui.Context, snap ViewSnapshot, p *z
 	t := tr(snap.Locale)
 	top, right, bottom, left := c.SafeArea()
 
-	topPad := top + 64
-	bottomPad := bottom + 112
-	if a.mobile.nativeTabs {
-		topPad = top + 10
-		bottomPad = bottom + 28
-	}
+	topPad := top + 62
+	bottomPad := max(bottom, 16) + 28
 
 	mygoui.Scroll(c.Key("mobile-settings-scroll")).Fill().Children(func() {
 		mygoui.Column(c).
 			FillWidth().
-			Padding(topPad, 20+right, bottomPad, 20+left).
+			Padding(topPad, 18+right, bottomPad, 18+left).
 			Gap(20).
 			Children(func() {
 				// 1. TailChat Device & Identity Hero Card

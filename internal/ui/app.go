@@ -1045,8 +1045,8 @@ func (a *App) renderToastOverlay(c *mygoui.Context, snap ViewSnapshot) {
 	}
 	safeTop, _, _, _ := c.SafeArea()
 	topOffset := safeTop + 68
-	if a.mobile.nativeTabs {
-		topOffset = safeTop + 4
+	if a.isMobileMode() {
+		topOffset = safeTop + 58
 	} else if a.isSplitTitleBar() {
 		topOffset = safeTop + 88
 	}

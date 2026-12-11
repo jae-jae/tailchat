@@ -46,6 +46,9 @@ type mobileState struct {
 	clearSheetOpen bool
 
 	refreshState mygoui.RefreshState
+	scrollState  mygoui.ScrollState
+	scrolledInit bool
+	lastTailID   string
 
 	// Async QR scan result handoff (protected by App.asyncMu).
 	scanning        bool
@@ -205,10 +208,11 @@ func (a *App) submitPairingJoin(rawCode string) {
 
 // mobileStrings holds concise localized strings tailored for the mobile UI.
 type mobileStrings struct {
-	TabTransfer     string
-	TabDevices      string
-	TabSettings     string
-	ScanPair        string
+	TabTransfer       string
+	TabDevices        string
+	TabSettings       string
+	Back              string
+	ScanPair          string
 	ShowMyQR        string
 	PastePairCode   string
 	MyQRTitle       string
@@ -249,6 +253,7 @@ func mobileTR(loc Locale) mobileStrings {
 			TabTransfer:       "传输",
 			TabDevices:        "设备",
 			TabSettings:       "设置",
+			Back:              "返回",
 			ScanPair:          "扫码配对",
 			ShowMyQR:          "出示二维码",
 			PastePairCode:     "输入配对码",
@@ -284,7 +289,7 @@ func mobileTR(loc Locale) mobileStrings {
 			SettingsFooter:   "TailChat · 端到端加密跨设备直传",
 			PullRefreshing:   "正在刷新...",
 			EmptyTitle:       "开始跨设备快传",
-			EmptySubtitle:    "点扫码配对电脑，即可直传文字与文件",
+			EmptySubtitle:    "点右上角设备图标扫码配对电脑，即可直传文字与文件",
 			NoDevices:        "尚未配对任何设备",
 			QRScanning:       "正在打开相机...",
 		}
@@ -293,6 +298,7 @@ func mobileTR(loc Locale) mobileStrings {
 		TabTransfer:       "Transfer",
 		TabDevices:        "Devices",
 		TabSettings:       "Settings",
+		Back:              "Back",
 		ScanPair:          "Scan QR",
 		ShowMyQR:          "My QR",
 		PastePairCode:     "Paste Code",
@@ -328,7 +334,7 @@ func mobileTR(loc Locale) mobileStrings {
 		SettingsFooter:   "TailChat · Encrypted P2P File Transfer",
 		PullRefreshing:   "Refreshing...",
 		EmptyTitle:       "Ready to Transfer",
-		EmptySubtitle:    "Tap Scan QR to pair a computer and transfer files",
+		EmptySubtitle:    "Tap Devices in the top right to pair a computer and transfer files",
 		NoDevices:        "No paired devices yet",
 		QRScanning:       "Opening camera...",
 	}

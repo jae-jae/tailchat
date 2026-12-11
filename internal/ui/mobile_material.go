@@ -32,31 +32,39 @@ func (a *App) mobileChromeCanvasBg(p *zenPalette) mygoui.Color {
 }
 
 // applyMobileChrome styles floating mobile bars, pills, and orbs with platform-adaptive material:
-// iOS 26 Clear Liquid Glass (transparent lens refraction + specular rim, zero milky frosting)
-// on MobileStyleIOSGlass, and frosted backdrop blur on MobileStyleAndroidFrosted.
+//   - iOS: Liquid Glass (glass.Regular with controlled clarity + subtle tint so foreground
+//     icons & input text remain 100% legible over bright chat bubbles while preserving optical
+//     bezel refraction and specular hairline rim).
+//   - Android: frosted translucent backdrop blur (glass.Blur + translucent tint + 1px hairline border).
 func (a *App) applyMobileChrome(el mygoui.Element, p *zenPalette, radius float32, interactive bool) mygoui.Element {
+	dark := p != nil && p.Dark
 	if a.resolvedMobileStyle() == MobileStyleIOSGlass {
+		tint := mygoui.RGBA(255, 255, 255, 0.24)
+		if dark {
+			tint = mygoui.RGBA(18, 24, 38, 0.36)
+		}
 		return el.Radius(radius).Material(glass.Glass{
-			Style:       glass.Clear,
+			Style:       glass.Regular,
+			Tint:        tint,
 			Interactive: interactive,
+			Clarity:     0.30,
 		})
 	}
 
-	dark := p != nil && p.Dark
-	tint := mygoui.RGBA(255, 255, 255, 0.74)
+	tint := mygoui.RGBA(255, 255, 255, 0.78)
 	border := mygoui.RGBA(15, 23, 42, 0.08)
 	shadow := mygoui.RGBA(15, 23, 42, 0.08)
 	if dark {
-		tint = mygoui.RGBA(22, 28, 42, 0.78)
+		tint = mygoui.RGBA(22, 28, 42, 0.82)
 		border = mygoui.RGBA(255, 255, 255, 0.12)
 		shadow = mygoui.RGBA(2, 6, 23, 0.42)
 	}
 	if interactive && el.Pressed() {
 		if dark {
-			tint = mygoui.RGBA(34, 42, 62, 0.86)
+			tint = mygoui.RGBA(34, 42, 62, 0.88)
 			border = mygoui.RGBA(255, 255, 255, 0.18)
 		} else {
-			tint = mygoui.RGBA(241, 245, 249, 0.88)
+			tint = mygoui.RGBA(241, 245, 249, 0.90)
 			border = mygoui.RGBA(15, 23, 42, 0.13)
 		}
 	}
@@ -71,15 +79,11 @@ func (a *App) applyMobileChrome(el mygoui.Element, p *zenPalette, radius float32
 		Shadow(0, 4, 16, 0, shadow)
 }
 
-// renderMobileScrollEdge draws a platform-adaptive progressive scroll-edge fade under floating top or bottom chrome.
+// renderMobileScrollEdge draws a smooth progressive canvas fade under the status bar / top
+// navigation bar (or home indicator) so scrolling messages softly fade out before touching the
+// status bar clock, Dynamic Island, or floating controls.
 func (a *App) renderMobileScrollEdge(c *mygoui.Context, p *zenPalette, top bool, height float32) {
 	if height <= 0 {
-		return
-	}
-	// On iOS Liquid Glass, let scrolling bubbles and photos pass directly under the Clear
-	// glass chrome (and native UIKit UITabBar) without an 85% opaque veil so optical lens
-	// refraction stays vividly visible.
-	if a.resolvedMobileStyle() == MobileStyleIOSGlass {
 		return
 	}
 	edge := mygoui.Box(c).
@@ -94,16 +98,18 @@ func (a *App) renderMobileScrollEdge(c *mygoui.Context, p *zenPalette, top bool,
 		edge.Bottom(0)
 	}
 
+	bg := a.mobileChromeCanvasBg(p)
 	angle := float32(180)
 	if !top {
 		angle = 0
 	}
-	edge.Material(glass.Blur{
-		Radius: 10,
-		Mask: &mygoui.LinearGradient{
-			From:  mygoui.RGB(0, 0, 0),
-			To:    mygoui.Transparent,
-			Angle: angle,
+	edge.LinearGradient(mygoui.LinearGradient{
+		Angle: angle,
+		Stops: []mygoui.GradientStop{
+			{At: 0.00, Color: bg},
+			{At: 0.56, Color: bg.Alpha(0.92)},
+			{At: 0.82, Color: bg.Alpha(0.55)},
+			{At: 1.00, Color: bg.Alpha(0)},
 		},
 	})
 }

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	mygoui "github.com/egoist/mygo/ui"
@@ -16,7 +17,7 @@ const mobileKeyboardAtLeast = 120
 var (
 	mobileIconTransfer = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`))
 
-	mobileIconScanQR = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect width="5" height="5" x="7" y="7" rx="1"/><rect width="5" height="5" x="12" y="12" rx="1"/><path d="M17 7h.01"/><path d="M7 17h.01"/></svg>`))
+	mobileIconChevronLeft = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`))
 )
 
 type mobileZoomKey struct {
@@ -28,17 +29,29 @@ func (a *App) renderMobileView(c *mygoui.Context, snap ViewSnapshot, p *zenPalet
 	a.renderMobileViewForTab(c, snap, p, a.mobile.activeTab)
 }
 
-// renderMobileViewForTab renders the full-bleed mobile shell for a specific tab index.
-// When a.mobile.nativeTabs is true (iOS UIKit UITabBarController via mygo.NewTabs), UIKit owns
-// the Large Title navigation bar and authentic iOS 26 Liquid Glass tab bar while in-app floating
-// controls use Clear Liquid Glass with zero opaque scroll-edge veil.
+// renderMobileViewForTab renders the V4 single-stream mobile shell:
+//   - No bottom 3-tab bar: maximum vertical chat space with the floating Liquid Glass / Frosted
+//     composer directly above the home indicator (or keyboard).
+//   - Top-right glass capsule holds Search, Devices (with live online count badge), and Settings
+//     (no QR scan button in top-right; QR pairing lives at the top of Devices).
+//   - Secondary screens (Devices / Settings) present a clean push bar with circular glass Back orb.
 func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, tab int) {
 	top, right, bottom, left := c.SafeArea()
 	winW, winH := c.Size()
 	keyboardOpen := bottom > mobileKeyboardAtLeast
 	sideInset := max(float32(14), max(left, right))
 	ms := mobileTR(snap.Locale)
-	nativeTabs := a.mobile.nativeTabs
+
+	// Hardware back / Escape on secondary screens returns cleanly to the Transfer stream.
+	if tab != mobileTabTransfer &&
+		!a.mobile.qrSheetOpen &&
+		!a.mobile.actionSheetOpen &&
+		!a.mobile.clearSheetOpen &&
+		!a.lightboxOpen &&
+		c.Shortcut(0, mygoui.KeyEscape) {
+		a.mobile.activeTab = mobileTabTransfer
+		tab = mobileTabTransfer
+	}
 
 	// Position at physical (0, 0) spanning the full window so our full-bleed canvas
 	// and scroll-edge effects extend edge-to-edge behind the status bar and home
@@ -50,7 +63,7 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 		Size(winW, winH).
 		Background(a.mobileChromeCanvasBg(p)).
 		Children(func() {
-			// Active tab content fills the full bleed canvas behind floating top/bottom chrome.
+			// Active screen content fills the full-bleed canvas behind floating chrome.
 			switch tab {
 			case mobileTabDevices:
 				a.renderMobileDevicesTab(c, snap, p)
@@ -62,170 +75,51 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 
 			searchVisible := tab == mobileTabTransfer && (a.searchOpen || a.searchInput != "")
 
-			// Top progressive scroll edge under floating chrome (skipped on iOS Liquid Glass).
-			if !nativeTabs {
-				topEdgeH := top + 64
-				if searchVisible {
-					topEdgeH = top + 114
-				}
-				a.renderMobileScrollEdge(c, p, true, topEdgeH)
+			// Top progressive scroll-edge fade under status bar & nav bar so scrolling text
+			// never overlaps the clock, Dynamic Island, or top buttons.
+			topEdgeH := top + 62
+			if searchVisible {
+				topEdgeH = top + 110
+			}
+			a.renderMobileScrollEdge(c, p, true, topEdgeH)
 
-				// Bottom progressive scroll edge under floating composer and/or 3-tab bar.
-				if tab == mobileTabTransfer {
-					bottomEdgeH := bottom + 140
-					if keyboardOpen {
-						bottomEdgeH = bottom + 72
-					}
-					a.renderMobileScrollEdge(c, p, false, bottomEdgeH)
-				} else if !keyboardOpen {
-					a.renderMobileScrollEdge(c, p, false, bottom+80)
+			// Subtle bottom edge fade behind composer / home indicator on Transfer screen.
+			if tab == mobileTabTransfer {
+				bottomEdgeH := max(bottom, 10) + 64
+				if keyboardOpen {
+					bottomEdgeH = bottom + 60
 				}
+				a.renderMobileScrollEdge(c, p, false, bottomEdgeH)
 			}
 
-			// Top bar: in native-tabs mode UIKit renders the Large Title nav bar on all tabs,
-			// so only Transfer floats a compact Clear Glass status + Search/Scan action row.
-			if nativeTabs {
-				if tab == mobileTabTransfer {
-					a.renderMobileNativeTransferTopBar(c, snap, p, ms, top, sideInset)
-					if searchVisible {
-						a.renderMobileSearchBar(c, snap, p, ms, top-8, sideInset)
-					}
-				}
-			} else {
-				a.renderMobileTopBar(c, snap, p, ms, tab, top, sideInset)
+			// Top navigation bar: Transfer gets Brand pill + Top-Right Action Capsule;
+			// Devices & Settings get circular glass Back orb + centered title.
+			if tab == mobileTabTransfer {
+				a.renderMobileTopBar(c, snap, p, ms, top, sideInset)
 				if searchVisible {
 					a.renderMobileSearchBar(c, snap, p, ms, top, sideInset)
 				}
-			}
-
-			// Floating composer on Transfer tab (above native UITabBar, custom 3-tab bar, or keyboard).
-			if tab == mobileTabTransfer {
 				a.renderMobileComposer(c, snap, p, ms, bottom, sideInset, keyboardOpen)
-			}
-
-			// Custom floating 3-Tab capsule + Scan QR orb (Android & single-window mode only).
-			if !nativeTabs && !keyboardOpen {
-				a.renderMobileBottomNav(c, p, ms, bottom, sideInset)
+			} else {
+				a.renderMobilePushTopBar(c, p, ms, tab, top, sideInset)
 			}
 		})
 
-	// Mobile modal sheets, lightbox, and toast overlay (only on the active tab window).
-	if !nativeTabs || tab == a.mobile.activeTab {
-		a.renderMobileQRSheet(c, snap, p)
-		a.renderMobileActionSheet(c, snap, p, ms)
-		a.renderMobileLightbox(c, snap)
-		if snap.ToastText != "" {
-			a.renderToastOverlay(c, snap)
-		}
+	// Mobile modal sheets, lightbox, and toast overlay.
+	a.renderMobileQRSheet(c, snap, p)
+	a.renderMobileActionSheet(c, snap, p, ms)
+	a.renderMobileLightbox(c, snap)
+	if snap.ToastText != "" {
+		a.renderToastOverlay(c, snap)
 	}
 }
 
-func (a *App) renderMobileNativeTransferTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, top, sideInset float32) {
+func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, top, sideInset float32) {
 	t := tr(snap.Locale)
-	dotColor := p.Offline
-	textColor := p.InkSecondary
-	statusLabel := ms.OnlineCount(snap.OnlineCount)
-	if snap.OnlineCount > 0 {
-		dotColor = p.Direct
-		textColor = p.DirectText
-		if !snap.HasDirect && snap.HasDERP {
-			dotColor = p.DERP
-			textColor = p.DERPText
-		}
-	}
-
-	mygoui.Row(c.Key("mobile-native-top-bar")).
-		Absolute().
-		Top(top+4).
-		Left(sideInset).
-		Right(sideInset).
-		Height(40).
-		Justify(mygoui.SpaceBetween).
-		AlignItems(mygoui.Center).
-		PassThrough().
-		Children(func() {
-			// Left Clear Liquid Glass live status pill.
-			pill := mygoui.Row(c.Key("mobile-native-status-pill")).
-				Height(36).
-				Padding(0, 14).
-				Gap(7).
-				AlignItems(mygoui.Center).
-				Shrink(0)
-			a.applyMobileChrome(pill, p, 18, false)
-			pill.Children(func() {
-				mygoui.Box(c).Size(7, 7).Radius(99).Background(dotColor)
-				mygoui.Text(c, statusLabel).
-					FontSize(12.5).
-					FontWeight(600).
-					TextColor(textColor).
-					NoWrap()
-			})
-
-			// Right circular Clear Liquid Glass action orbs (Search + Scan QR).
-			mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).Shrink(0).PassThrough().Children(func() {
-				searchActive := a.searchOpen || a.searchInput != ""
-				searchBtn := mygoui.ButtonBase(c.Key("mobile-btn-search")).
-					Size(40, 40).
-					Justify(mygoui.Center).
-					AlignItems(mygoui.Center).
-					Shrink(0).
-					Cursor(mygoui.CursorPointer).
-					Label(t.SearchMessages)
-				a.applyMobileChrome(searchBtn, p, 20, true)
-				fg := p.Ink
-				if searchActive {
-					fg = p.Accent
-				}
-				searchBtn.Children(func() {
-					mygoui.Icon(c, iconSearch).Size(18, 18).TextColor(fg)
-				})
-				if searchBtn.Clicked() {
-					a.searchOpen = !a.searchOpen
-					if a.searchOpen {
-						a.focusSearchPending = true
-					} else if a.searchInput != "" {
-						a.searchInput = ""
-						a.setSearchQuery("")
-					}
-				}
-
-				scanBtn := mygoui.ButtonBase(c.Key("mobile-btn-scan-qr-top")).
-					Size(40, 40).
-					Justify(mygoui.Center).
-					AlignItems(mygoui.Center).
-					Shrink(0).
-					Cursor(mygoui.CursorPointer).
-					Label(ms.ScanPair)
-				a.applyMobileChrome(scanBtn, p, 20, true)
-				scanFg := p.Ink
-				if a.mobile.scanning {
-					scanFg = p.Accent
-				}
-				scanBtn.Children(func() {
-					mygoui.Icon(c, mobileIconScanQR).Size(19, 19).TextColor(scanFg)
-				})
-				if scanBtn.Clicked() {
-					a.startMobileQRScan()
-				}
-			})
-		})
-}
-
-func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, tab int, top, sideInset float32) {
-	t := tr(snap.Locale)
-	title := "TailChat"
-	showStatus := true
-	switch tab {
-	case mobileTabDevices:
-		title = ms.TabDevices
-	case mobileTabSettings:
-		title = ms.TabSettings
-		showStatus = false
-	}
 
 	mygoui.Row(c.Key("mobile-top-bar")).
 		Absolute().
-		Top(top+8).
+		Top(top+6).
 		Left(sideInset).
 		Right(sideInset).
 		Height(44).
@@ -233,65 +127,49 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 		AlignItems(mygoui.Center).
 		PassThrough().
 		Children(func() {
-			// Left floating status/title pill.
+			// Left: clean TailChat brand pill (no duplicate online count — badge lives on Devices icon).
 			pill := mygoui.Row(c.Key("mobile-top-pill")).
-				Height(44).
+				Height(42).
 				Padding(0, 16).
-				Gap(8).
 				AlignItems(mygoui.Center).
-				Shrink(1).
-				MinWidth(0)
-			a.applyMobileChrome(pill, p, 22, false)
+				Shrink(0)
+			a.applyMobileChrome(pill, p, 21, false)
 			pill.Children(func() {
-				mygoui.Text(c, title).
-					FontSize(16).
+				mygoui.Text(c, "TailChat").
+					FontSize(16.5).
 					Bold().
 					TextColor(p.Ink).
 					NoWrap()
-
-				if showStatus {
-					mygoui.Box(c).
-						Size(1, 14).
-						Background(p.BorderStrong).
-						Shrink(0)
-
-					dotColor := p.Offline
-					countText := ms.OfflineLabel
-					textColor := p.InkSecondary
-					if snap.OnlineCount > 0 {
-						dotColor = p.Direct
-						countText = itoaSmall(snap.OnlineCount)
-						textColor = p.DirectText
-					}
-
-					mygoui.Row(c).Gap(5).AlignItems(mygoui.Center).Shrink(0).Children(func() {
-						mygoui.Box(c).Size(7, 7).Radius(99).Background(dotColor)
-						mygoui.Text(c, countText).
-							FontSize(12.5).
-							FontWeight(600).
-							TextColor(textColor).
-							NoWrap()
-					})
-				}
 			})
 
-			// Right Search orb ONLY on Transfer tab.
-			if tab == mobileTabTransfer {
+			// Right: Liquid Glass / Frosted 3-button action capsule (Search · Devices[badge] · Settings).
+			capsule := mygoui.Row(c.Key("mobile-top-actions")).
+				Height(42).
+				Padding(3).
+				Gap(2).
+				AlignItems(mygoui.Center).
+				Shrink(0)
+			a.applyMobileChrome(capsule, p, 21, false)
+			capsule.Children(func() {
+				// 1. Search button
 				searchActive := a.searchOpen || a.searchInput != ""
 				searchBtn := mygoui.ButtonBase(c.Key("mobile-btn-search")).
-					Size(44, 44).
+					Size(36, 36).
+					Radius(18).
 					Justify(mygoui.Center).
 					AlignItems(mygoui.Center).
-					Shrink(0).
 					Cursor(mygoui.CursorPointer).
 					Label(t.SearchMessages)
-				a.applyMobileChrome(searchBtn, p, 22, true)
-				fg := p.Ink
+				searchBg := mygoui.RGBA(0, 0, 0, 0)
+				searchFg := p.Ink
 				if searchActive {
-					fg = p.Accent
+					searchBg = p.AccentSoft
+					searchFg = p.Accent
+				} else if searchBtn.Pressed() {
+					searchBg = p.TimeChipBg
 				}
-				searchBtn.Children(func() {
-					mygoui.Icon(c, iconSearch).Size(19, 19).TextColor(fg)
+				searchBtn.Background(searchBg).Children(func() {
+					mygoui.Icon(c, iconSearch).Size(18, 18).TextColor(searchFg)
 				})
 				if searchBtn.Clicked() {
 					a.searchOpen = !a.searchOpen
@@ -302,7 +180,116 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 						a.setSearchQuery("")
 					}
 				}
+
+				// 2. Devices button (with live green online count badge when OnlineCount > 0)
+				devBtn := mygoui.ButtonBase(c.Key("mobile-btn-devices")).
+					Size(36, 36).
+					Radius(18).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Cursor(mygoui.CursorPointer).
+					Label(ms.TabDevices)
+				devBg := mygoui.RGBA(0, 0, 0, 0)
+				if devBtn.Pressed() {
+					devBg = p.TimeChipBg
+				}
+				devBtn.Background(devBg).Children(func() {
+					mygoui.Icon(c, iconLaptop).Size(18, 18).TextColor(p.Ink)
+					if snap.OnlineCount > 0 {
+						badgeText := itoaSmall(snap.OnlineCount)
+						if snap.OnlineCount > 9 {
+							badgeText = "9+"
+						}
+						badgeColor := p.Direct
+						if !snap.HasDirect && snap.HasDERP {
+							badgeColor = p.DERP
+						}
+						mygoui.Row(c).
+							Absolute().
+							Top(2).
+							Right(1).
+							MinWidth(15).
+							Height(15).
+							Padding(0, 4).
+							Radius(99).
+							Background(badgeColor).
+							Border(1.5, a.mobileChromeCanvasBg(p)).
+							Justify(mygoui.Center).
+							AlignItems(mygoui.Center).
+							PassThrough().
+							Children(func() {
+								mygoui.Text(c, badgeText).
+									FontSize(9.5).
+									Bold().
+									TextColor(mygoui.Hex("#FFFFFF")).
+									NoWrap()
+							})
+					}
+				})
+				if devBtn.Clicked() {
+					a.mobile.activeTab = mobileTabDevices
+				}
+
+				// 3. Settings button
+				setBtn := mygoui.ButtonBase(c.Key("mobile-btn-settings")).
+					Size(36, 36).
+					Radius(18).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Cursor(mygoui.CursorPointer).
+					Label(ms.TabSettings)
+				setBg := mygoui.RGBA(0, 0, 0, 0)
+				if setBtn.Pressed() {
+					setBg = p.TimeChipBg
+				}
+				setBtn.Background(setBg).Children(func() {
+					mygoui.Icon(c, iconSettings).Size(18, 18).TextColor(p.Ink)
+				})
+				if setBtn.Clicked() {
+					a.mobile.activeTab = mobileTabSettings
+				}
+			})
+		})
+}
+
+func (a *App) renderMobilePushTopBar(c *mygoui.Context, p *zenPalette, ms mobileStrings, tab int, top, sideInset float32) {
+	title := ms.TabDevices
+	if tab == mobileTabSettings {
+		title = ms.TabSettings
+	}
+
+	mygoui.Row(c.Key("mobile-push-top-bar")).
+		Absolute().
+		Top(top+6).
+		Left(sideInset).
+		Right(sideInset).
+		Height(44).
+		Justify(mygoui.SpaceBetween).
+		AlignItems(mygoui.Center).
+		PassThrough().
+		Children(func() {
+			backBtn := mygoui.ButtonBase(c.Key("mobile-btn-back")).
+				Size(42, 42).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Shrink(0).
+				Cursor(mygoui.CursorPointer).
+				Label(ms.Back)
+			a.applyMobileChrome(backBtn, p, 21, true)
+			backBtn.Children(func() {
+				mygoui.Icon(c, mobileIconChevronLeft).Size(20, 20).TextColor(p.Ink)
+			})
+			if backBtn.Clicked() {
+				a.mobile.activeTab = mobileTabTransfer
 			}
+
+			mygoui.Text(c, title).
+				FontSize(17).
+				Bold().
+				TextColor(p.Ink).
+				NoWrap()
+
+			mygoui.Box(c).Size(42, 42).Shrink(0).PassThrough()
 		})
 }
 
@@ -310,7 +297,7 @@ func (a *App) renderMobileSearchBar(c *mygoui.Context, snap ViewSnapshot, p *zen
 	t := tr(snap.Locale)
 	bar := mygoui.Row(c.Key("mobile-search-bar")).
 		Absolute().
-		Top(top+60).
+		Top(top+56).
 		Left(sideInset).
 		Right(sideInset).
 		Height(42).
@@ -370,21 +357,34 @@ func (a *App) renderMobileTransferTab(
 		msgs = snap.SearchResults
 	}
 
-	topPad := top + 60
-	if a.mobile.nativeTabs {
-		topPad = top + 52
-	}
+	topPad := top + 62
 	if a.searchOpen || a.searchInput != "" {
 		topPad += 50
 	}
-	bottomPad := bottom + 148
-	if a.mobile.nativeTabs {
+	bottomPad := max(bottom, 10) + 74
+	if keyboardOpen {
 		bottomPad = bottom + 68
-	} else if keyboardOpen {
-		bottomPad = bottom + 76
 	}
 
-	scroll := mygoui.Scroll(c.Key("mobile-timeline-scroll")).Fill()
+	var tailID string
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Kind != model.MessageKindTombstone {
+			tailID = msgs[i].MsgID
+			break
+		}
+	}
+	if snap.SearchQuery == "" && tailID != "" {
+		nearBottom := a.mobile.scrollState.MaxY <= 0 || (a.mobile.scrollState.MaxY-a.mobile.scrollState.Y) < 160
+		if !a.mobile.scrolledInit || (tailID != a.mobile.lastTailID && nearBottom) {
+			a.mobile.scrollState.Y = math.MaxFloat32
+			a.mobile.scrolledInit = true
+		}
+		a.mobile.lastTailID = tailID
+	}
+
+	scroll := mygoui.Scroll(c.Key("mobile-timeline-scroll")).
+		Fill().
+		TrackScroll(&a.mobile.scrollState)
 	if scroll.PullToRefresh(&a.mobile.refreshState) {
 		a.state.RefreshAll()
 		a.mobile.refreshState.Refreshing = false
@@ -1146,9 +1146,9 @@ func (a *App) renderMobileComposer(
 	keyboardOpen bool,
 ) {
 	t := tr(snap.Locale)
-	composerBottom := bottom + 10
-	if !a.mobile.nativeTabs && !keyboardOpen {
-		composerBottom = max(bottom, 10) + 56 + 10
+	composerBottom := max(bottom, 10) + 6
+	if keyboardOpen {
+		composerBottom = bottom + 8
 	}
 
 	pill := mygoui.Row(c.Key("mobile-composer-pill")).
@@ -1156,11 +1156,11 @@ func (a *App) renderMobileComposer(
 		Bottom(composerBottom).
 		Left(sideInset).
 		Right(sideInset).
-		Height(46).
-		Padding(0, 6, 0, 6).
+		Height(48).
+		Padding(0, 7, 0, 7).
 		Gap(6).
 		AlignItems(mygoui.Center)
-	a.applyMobileChrome(pill, p, 23, false)
+	a.applyMobileChrome(pill, p, 24, false)
 
 	pill.Children(func() {
 		attachBtn := mygoui.ButtonBase(c.Key("mobile-btn-attach")).
@@ -1227,112 +1227,6 @@ func (a *App) renderMobileComposer(
 			a.submitComposer()
 		}
 	})
-}
-
-func (a *App) renderMobileBottomNav(c *mygoui.Context, p *zenPalette, ms mobileStrings, bottom, sideInset float32) {
-	navBottom := max(bottom, 10)
-	tabs := [3]struct {
-		idx   int
-		label string
-		icon  *mygoui.SVG
-	}{
-		{mobileTabTransfer, ms.TabTransfer, mobileIconTransfer},
-		{mobileTabDevices, ms.TabDevices, iconSmartphone},
-		{mobileTabSettings, ms.TabSettings, iconSettings},
-	}
-
-	mygoui.Row(c.Key("mobile-bottom-nav")).
-		Absolute().
-		Bottom(navBottom).
-		Left(sideInset).
-		Right(sideInset).
-		Gap(10).
-		AlignItems(mygoui.Center).
-		PassThrough().
-		Children(func() {
-			// 3-Tab glass/frosted capsule.
-			capsule := mygoui.Row(c.Key("mobile-tab-capsule")).
-				Grow(1).
-				MinWidth(0).
-				Height(56).
-				Padding(4, 4).
-				Gap(2).
-				AlignItems(mygoui.Center).
-				Role(mygoui.RoleTabList)
-			a.applyMobileChrome(capsule, p, 28, false)
-			capsule.Children(func() {
-				for _, tab := range tabs {
-					active := a.mobile.activeTab == tab.idx
-					btn := mygoui.ButtonBase(c.Key("mobile-tab-" + itoaSmall(tab.idx))).
-						Grow(1).
-						Basis(0).
-						Height(48).
-						Radius(24).
-						Justify(mygoui.Center).
-						AlignItems(mygoui.Center).
-						Cursor(mygoui.CursorPointer).
-						Role(mygoui.RoleTab).
-						Label(tab.label).
-						Checked(active)
-
-					bg := mygoui.RGBA(0, 0, 0, 0)
-					fg := p.InkSecondary
-					weight := 500
-					if active {
-						bg = p.Accent.Alpha(0.12)
-						if p.Dark {
-							bg = p.Accent.Alpha(0.20)
-						}
-						fg = p.Accent
-						weight = 600
-					} else if btn.Pressed() {
-						bg = p.TimeChipBg
-						fg = p.Ink
-					}
-
-					btn.Background(bg).
-						Children(func() {
-							mygoui.Column(c).
-								AlignItems(mygoui.Center).
-								Justify(mygoui.Center).
-								Gap(2).
-								Children(func() {
-									mygoui.Icon(c, tab.icon).Size(19, 19).TextColor(fg)
-									mygoui.Text(c, tab.label).
-										FontSize(10.5).
-										FontWeight(weight).
-										TextColor(fg).
-										NoWrap()
-								})
-						})
-
-					if btn.Clicked() {
-						a.mobile.activeTab = tab.idx
-					}
-				}
-			})
-
-			// Detached circular Scan QR orb.
-			scanBtn := mygoui.ButtonBase(c.Key("mobile-btn-scan-qr")).
-				Size(56, 56).
-				Justify(mygoui.Center).
-				AlignItems(mygoui.Center).
-				Shrink(0).
-				Cursor(mygoui.CursorPointer).
-				Label(ms.ScanPair).
-				Tooltip(ms.ScanPair)
-			a.applyMobileChrome(scanBtn, p, 28, true)
-			scanFg := p.Ink
-			if a.mobile.scanning {
-				scanFg = p.Accent
-			}
-			scanBtn.Children(func() {
-				mygoui.Icon(c, mobileIconScanQR).Size(22, 22).TextColor(scanFg)
-			})
-			if scanBtn.Clicked() {
-				a.startMobileQRScan()
-			}
-		})
 }
 
 func (a *App) renderMobileActionSheet(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings) {
