@@ -14,11 +14,14 @@ import (
 	"testing"
 	"time"
 
+	mygoui "github.com/egoist/mygo/ui"
+
 	"tailchat/internal/aiapi"
 	"tailchat/internal/model"
 	"tailchat/internal/store"
 	"tailchat/internal/syncproto"
 	"tailchat/internal/transport"
+	"tailchat/internal/ui"
 )
 
 type testNode struct {
@@ -584,4 +587,300 @@ func TestFullStackChannelIsolationLateJoinAndTargetedPairing(t *testing.T) {
 			return (ch == nil || ch.Deleted) && len(msgs) == 0
 		})
 	}
+}
+
+// TestFullStackDesktopUIChannelsAndAIEndToEnd wires real ui.State + ui.App (Desktop D1 & Mobile M1)
+// directly onto real SQLite + CAS + syncproto.Service + aiapi.Manager across 3 paired nodes and
+// drives full interactive channel creation, isolation, unread badges, AI channel targeting,
+// late-join sync, rename, removal fallback, and deletion end-to-end.
+func TestFullStackDesktopUIChannelsAndAIEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	meshNet := transport.NewMemNetwork()
+	tmp := t.TempDir()
+
+	nodeA := startNode(t, meshNet, "MacBook Pro", "macos", filepath.Join(tmp, "desktopA"), model.DefaultAutoDownloadDesktopBytes)
+	defer nodeA.stop(t)
+	nodeB := startNode(t, meshNet, "Work Studio", "macos", filepath.Join(tmp, "desktopB"), model.DefaultAutoDownloadDesktopBytes)
+	defer nodeB.stop(t)
+	nodeC := startNode(t, meshNet, "iPhone 16", "ios", filepath.Join(tmp, "phoneC"), 10*1024*1024)
+	defer nodeC.stop(t)
+
+	// Use deterministic ZH locale across all 3 nodes so UI labels match reliably on any OS locale.
+	for _, n := range []*testNode{nodeA, nodeB, nodeC} {
+		cfg := n.svc.Config()
+		cfg.Language = model.LanguageChinese
+		if err := n.svc.UpdateConfig(ctx, cfg); err != nil {
+			t.Fatalf("%s UpdateConfig(zh): %v", n.name, err)
+		}
+	}
+
+	// Pair B and C into A's device pool.
+	codeAB, _, err := nodeA.svc.CreatePairingCode(ctx, 120)
+	if err != nil {
+		t.Fatalf("A.CreatePairingCode: %v", err)
+	}
+	if err := nodeB.svc.JoinWithPairingCode(ctx, codeAB); err != nil {
+		t.Fatalf("B.JoinWithPairingCode: %v", err)
+	}
+	codeAC, _, err := nodeA.svc.CreatePairingCode(ctx, 120)
+	if err != nil {
+		t.Fatalf("A.CreatePairingCode(C): %v", err)
+	}
+	if err := nodeC.svc.JoinWithPairingCode(ctx, codeAC); err != nil {
+		t.Fatalf("C.JoinWithPairingCode: %v", err)
+	}
+	for _, n := range []*testNode{nodeA, nodeB, nodeC} {
+		waitUntil(t, 6*time.Second, n.name+" sees all 3 paired devices", func() bool {
+			devs, _ := n.svc.ListDevices(false)
+			return len(devs) == 3
+		})
+	}
+
+	// Start real local AI integration server on Desktop A.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve free loopback port: %v", err)
+	}
+	aiPort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	aiMgr := aiapi.NewManager(nodeA.svc, aiapi.Options{
+		DataDir: nodeA.dataDir,
+		Version: "e2e-test",
+	})
+	if err := aiMgr.Start(ctx); err != nil {
+		t.Fatalf("aiMgr.Start: %v", err)
+	}
+	defer func() { _ = aiMgr.Close() }()
+	if err := aiMgr.SetPort(ctx, aiPort); err != nil {
+		t.Fatalf("aiMgr.SetPort: %v", err)
+	}
+	if err := aiMgr.SetEnabled(ctx, true); err != nil {
+		t.Fatalf("aiMgr.SetEnabled: %v", err)
+	}
+	aiStatus := aiMgr.Status()
+	if !aiStatus.Running {
+		t.Fatalf("expected AI server running, got %+v", aiStatus)
+	}
+
+	// Mount real ui.State + ui.App on all 3 real syncproto services.
+	stateA := ui.NewState(nodeA.svc)
+	stateA.SetAIController(aiMgr)
+	stateA.Start(ctx)
+	defer stateA.Stop()
+	appA := ui.NewApp(stateA)
+	appA.SetMobileStyle(ui.MobileStyleDesktop)
+	ttA := mygoui.NewTester(appA.View, 760, 740)
+
+	stateB := ui.NewState(nodeB.svc)
+	stateB.Start(ctx)
+	defer stateB.Stop()
+	appB := ui.NewApp(stateB)
+	appB.SetMobileStyle(ui.MobileStyleDesktop)
+	ttB := mygoui.NewTester(appB.View, 760, 740)
+
+	stateC := ui.NewState(nodeC.svc)
+	stateC.Start(ctx)
+	defer stateC.Stop()
+	appC := ui.NewApp(stateC)
+	appC.SetMobileStyle(ui.MobileStyleIOSGlass)
+	ttC := mygoui.NewTester(appC.View, 390, 844)
+
+	ttA.Frame()
+	ttB.Frame()
+	ttC.Frame()
+
+	for name, tt := range map[string]*mygoui.Tester{"DesktopA": ttA, "DesktopB": ttB, "MobileC": ttC} {
+		if !tt.HasText("默认频道") {
+			t.Fatalf("%s did not render 默认频道; texts=%v", name, tt.Texts())
+		}
+	}
+
+	// 1. Desktop A creates channel "Work" via real UI modal, selecting Work Studio (excluding iPhone 16).
+	if err := ttA.Click("新建频道"); err != nil {
+		t.Fatalf("DesktopA click 新建频道: %v", err)
+	}
+	ttA.Frame()
+	ttA.Type("Work")
+	if err := ttA.Click("Work Studio"); err != nil {
+		t.Fatalf("DesktopA check Work Studio in create modal: %v", err)
+	}
+	ttA.Frame()
+	if err := ttA.Click("创建"); err != nil {
+		t.Fatalf("DesktopA click 创建: %v", err)
+	}
+	waitUntil(t, 6*time.Second, "DesktopA switched to Work and DesktopB sees Work in joined channels", func() bool {
+		ttA.Frame()
+		ttB.Frame()
+		ttC.Frame()
+		snapA := stateA.Snapshot()
+		snapB := stateB.Snapshot()
+		snapC := stateC.Snapshot()
+		if snapA.ActiveChannelID == model.DefaultChannelID || snapA.ActiveChannel().Name != "Work" {
+			return false
+		}
+		var bJoined, cJoined bool
+		for _, ch := range snapB.JoinedChannels {
+			if ch.ChannelID == snapA.ActiveChannelID {
+				bJoined = true
+			}
+		}
+		for _, ch := range snapC.JoinedChannels {
+			if ch.ChannelID == snapA.ActiveChannelID {
+				cJoined = true
+			}
+		}
+		return bJoined && !cJoined
+	})
+	workChID := stateA.ActiveChannelID()
+
+	// 2. Desktop A sends a message in Work via real UI composer; Desktop B stays on default -> unread=1.
+	if err := ttA.Click("输入消息"); err != nil {
+		t.Fatalf("DesktopA focus composer: %v", err)
+	}
+	ttA.Type("Desktop A -> B secret work note")
+	if err := ttA.Click("发送"); err != nil {
+		t.Fatalf("DesktopA click 发送: %v", err)
+	}
+	waitUntil(t, 6*time.Second, "DesktopB gets unread=1 on Work while MobileC stays isolated", func() bool {
+		ttA.Frame()
+		ttB.Frame()
+		ttC.Frame()
+		return ttA.HasText("Desktop A -> B secret work note") &&
+			stateB.Snapshot().UnreadCounts[workChID] == 1 &&
+			!ttB.HasText("Desktop A -> B secret work note") &&
+			stateC.Snapshot().UnreadCounts[workChID] == 0
+	})
+
+	// 3. Click "Work" in Desktop B's sidebar -> unread clears and message renders in Desktop B's timeline.
+	if err := ttB.Click("Work"); err != nil {
+		t.Fatalf("DesktopB click Work in sidebar: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "DesktopB renders Work message and clears unread", func() bool {
+		ttB.Frame()
+		return stateB.ActiveChannelID() == workChID &&
+			stateB.Snapshot().UnreadCounts[workChID] == 0 &&
+			ttB.HasText("Desktop A -> B secret work note")
+	})
+
+	// 4. Desktop A's real AI HTTP API & MCP list_channels + send_text targeting "Work".
+	aiClient := aiapi.NewClient(aiapi.DiscoveryInfo{
+		URL:    aiStatus.URL,
+		MCPURL: aiStatus.MCPURL,
+		Token:  aiStatus.Token,
+		Port:   aiStatus.Port,
+	})
+	aiChannels, err := aiClient.ListChannels(ctx)
+	if err != nil {
+		t.Fatalf("aiClient.ListChannels: %v", err)
+	}
+	var sawWorkInAI bool
+	for _, ch := range aiChannels {
+		if ch.ChannelID == workChID && ch.Name == "Work" {
+			sawWorkInAI = true
+		}
+	}
+	if !sawWorkInAI {
+		t.Fatalf("expected AI list_channels to contain Work (%s), got %+v", workChID, aiChannels)
+	}
+
+	mcpReq, _ := http.NewRequest(http.MethodPost, aiStatus.MCPURL, strings.NewReader(
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"send_text","arguments":{"channel":"Work","text":"AI report for Work channel"}}}`,
+	))
+	mcpReq.Header.Set("Authorization", "Bearer "+aiStatus.Token)
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpResp, err := (&http.Client{Timeout: 5 * time.Second}).Do(mcpReq)
+	if err != nil {
+		t.Fatalf("HTTP /mcp send_text(Work): %v", err)
+	}
+	_ = mcpResp.Body.Close()
+	if mcpResp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP /mcp status = %d, want 200", mcpResp.StatusCode)
+	}
+
+	waitUntil(t, 6*time.Second, "DesktopA & DesktopB render AI message in Work while MobileC has none", func() bool {
+		ttA.Frame()
+		ttB.Frame()
+		ttC.Frame()
+		msgsC, _ := nodeC.svc.ListChannelMessages(workChID, 20, "")
+		return ttA.HasText("AI report for Work channel") &&
+			ttB.HasText("AI report for Work channel") &&
+			len(msgsC) == 0
+	})
+
+	// 5. Desktop A adds iPhone 16 via real Channel Members popover -> Mobile C late-joins & pulls full history.
+	if err := ttA.Click("频道成员"); err != nil {
+		t.Fatalf("DesktopA click 频道成员: %v", err)
+	}
+	ttA.Frame()
+	if err := ttA.Click("iPhone 16"); err != nil {
+		t.Fatalf("DesktopA toggle iPhone 16 into Work: %v", err)
+	}
+	waitUntil(t, 8*time.Second, "MobileC late-joins Work and syncs both Work messages", func() bool {
+		ttA.Frame()
+		ttC.Frame()
+		msgsC, _ := nodeC.svc.ListChannelMessages(workChID, 20, "")
+		if len(msgsC) != 2 {
+			return false
+		}
+		for _, ch := range stateC.Snapshot().JoinedChannels {
+			if ch.ChannelID == workChID {
+				return true
+			}
+		}
+		return false
+	})
+	// Close members popover on Desktop A.
+	if err := ttA.Click("频道成员"); err != nil {
+		t.Fatalf("DesktopA close 频道成员: %v", err)
+	}
+	ttA.Frame()
+
+	// Switch Mobile C to Work via State and verify real mobile UI renders both messages.
+	stateC.SelectChannel(workChID)
+	waitUntil(t, 5*time.Second, "MobileC UI displays synced Work messages", func() bool {
+		ttC.Frame()
+		return ttC.HasText("Desktop A -> B secret work note") && ttC.HasText("AI report for Work channel")
+	})
+
+	// 6. Rename Work -> Engineering from Desktop A -> propagates to Desktop B and Mobile C UIs.
+	if err := stateA.RenameChannel(ctx, workChID, "Engineering"); err != nil {
+		t.Fatalf("DesktopA RenameChannel: %v", err)
+	}
+	waitUntil(t, 6*time.Second, "all 3 UIs display renamed channel Engineering", func() bool {
+		ttA.Frame()
+		ttB.Frame()
+		ttC.Frame()
+		return ttA.HasText("Engineering") && ttB.HasText("Engineering") && ttC.HasText("Engineering")
+	})
+
+	// 7. Remove iPhone 16 from Engineering -> Mobile C automatically falls back to default & clears DB.
+	idC := nodeC.svc.Identity().DeviceID
+	if err := stateA.RemoveChannelMember(ctx, workChID, idC); err != nil {
+		t.Fatalf("DesktopA RemoveChannelMember(C): %v", err)
+	}
+	waitUntil(t, 6*time.Second, "MobileC falls back to default channel after removal", func() bool {
+		ttC.Frame()
+		return stateC.ActiveChannelID() == model.DefaultChannelID &&
+			!ttC.HasText("Desktop A -> B secret work note")
+	})
+
+	// 8. Delete Engineering via Desktop A's Channel Settings modal -> Desktop A & B fall back to default.
+	if err := ttA.Click("频道设置"); err != nil {
+		t.Fatalf("DesktopA click 频道设置: %v", err)
+	}
+	ttA.Frame()
+	if err := ttA.Click("删除频道"); err != nil {
+		t.Fatalf("DesktopA click 删除频道: %v", err)
+	}
+	ttA.Frame()
+	if err := ttA.Click("确认删除"); err != nil {
+		t.Fatalf("DesktopA click 确认删除: %v", err)
+	}
+	waitUntil(t, 6*time.Second, "DesktopA & DesktopB fall back to default after deletion", func() bool {
+		ttA.Frame()
+		ttB.Frame()
+		return stateA.ActiveChannelID() == model.DefaultChannelID &&
+			stateB.ActiveChannelID() == model.DefaultChannelID
+	})
 }

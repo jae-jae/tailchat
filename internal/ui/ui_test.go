@@ -1592,13 +1592,13 @@ func TestClearAllHistoryConfirmationFlow(t *testing.T) {
 	}
 	tt.Frame()
 
-	if !tt.HasText("清空所有聊天记录") || !tt.HasText("一键清空") {
+	if !tt.HasText("清空当前频道聊天记录") || !tt.HasText("清空本频道") {
 		t.Fatalf("expected Danger Zone clear history controls; texts: %v", tt.Texts())
 	}
 
-	// 1. Click "一键清空" -> opens confirmation modal.
-	if err := tt.Click("一键清空"); err != nil {
-		t.Fatalf("click 一键清空: %v", err)
+	// 1. Click "清空本频道" -> opens confirmation modal.
+	if err := tt.Click("清空本频道"); err != nil {
+		t.Fatalf("click 清空本频道: %v", err)
 	}
 	tt.Frame()
 	if !app.clearConfirmOpen || !tt.HasText("清空「默认频道」的聊天记录？") {
@@ -1623,9 +1623,9 @@ func TestClearAllHistoryConfirmationFlow(t *testing.T) {
 		t.Fatalf("expected messages preserved on cancel; clearedAllCount=%d msgs=%d", cnt, len(st.Snapshot().Messages))
 	}
 
-	// 3. Click "一键清空" -> click "确认清空" -> clears all messages & closes both modals.
-	if err := tt.Click("一键清空"); err != nil {
-		t.Fatalf("click 一键清空 second time: %v", err)
+	// 3. Click "清空本频道" -> click "确认清空" -> clears channel messages & closes both modals.
+	if err := tt.Click("清空本频道"); err != nil {
+		t.Fatalf("click 清空本频道 second time: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("确认清空"); err != nil {

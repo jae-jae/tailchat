@@ -1321,6 +1321,7 @@ func (a *App) renderOtherChannelRow(c *mygoui.Context, snap ViewSnapshot, ch mod
 				selfID := snap.Identity.DeviceID
 				a.dispatchAsync(func() {
 					if err := a.state.AddChannelMember(context.Background(), chID, selfID); err == nil {
+						a.state.SelectChannel(chID)
 						a.state.SetToast(t.ToastChannelJoined, false)
 					}
 				})
