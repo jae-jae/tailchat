@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -174,29 +175,48 @@ func (s *Service) handleControlStream(ctx context.Context, peerDeviceID string, 
 	}
 }
 
-func (s *Service) handleHelloFrame(ctx context.Context, peerDeviceID string, hello *HelloPayload, stream io.ReadWriteCloser) {
-	id := s.Identity()
-	if hello.GroupID != id.GroupID {
-		return
+func (s *Service) updatePeerFromHello(peerDeviceID string, hello *HelloPayload) bool {
+	if hello == nil {
+		return false
 	}
-
-	// Update peer LastSeenAt and Route if newer and validly signed.
 	s.memberMu.Lock()
 	dev, err := s.store.GetDevice(peerDeviceID)
 	if err != nil || dev == nil || dev.Revoked {
 		s.memberMu.Unlock()
-		return
+		return false
 	}
 	dev.LastSeenAt = time.Now().UnixMilli()
+	metadataChanged := false
+	if name := strings.TrimSpace(hello.DeviceName); name != "" && name != dev.Name {
+		dev.Name = name
+		metadataChanged = true
+	}
 	if hello.Route.DeviceID == peerDeviceID &&
 		bytes.Equal(hello.Route.SignPublicKey, dev.SignPublicKey) &&
 		model.VerifyRouteRecord(hello.Route) &&
 		hello.Route.RouteEpoch > dev.RouteEpoch {
 		dev.Route = hello.Route
 		dev.RouteEpoch = hello.Route.RouteEpoch
+		metadataChanged = true
 	}
 	_ = s.store.UpsertDevice(*dev)
 	s.memberMu.Unlock()
+
+	if metadataChanged {
+		s.emit(model.AppEvent{Type: model.EventDevicesUpdated})
+	}
+	return true
+}
+
+func (s *Service) handleHelloFrame(ctx context.Context, peerDeviceID string, hello *HelloPayload, stream io.ReadWriteCloser) {
+	id := s.Identity()
+	if hello.GroupID != id.GroupID {
+		return
+	}
+
+	if !s.updatePeerFromHello(peerDeviceID, hello) {
+		return
+	}
 
 	if len(hello.DirectAddrs) > 0 {
 		s.recordLearnedDirectAddrs(peerDeviceID, hello.DirectAddrs)
@@ -357,6 +377,7 @@ func (s *Service) syncWithPeer(ctx context.Context, peerDeviceID string) {
 	if peerHello == nil || peerHello.GroupID != id.GroupID || !s.isPeerAllowed(peerDeviceID) {
 		return
 	}
+	s.updatePeerFromHello(peerDeviceID, peerHello)
 
 	if len(peerHello.DirectAddrs) > 0 {
 		s.recordLearnedDirectAddrs(peerDeviceID, peerHello.DirectAddrs)

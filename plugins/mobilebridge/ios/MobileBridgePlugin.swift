@@ -61,6 +61,9 @@ public final class MobileBridgePlugin: MyGoPlugin {
             // Android-specific foreground notification methods are no-ops on iOS.
             reply(.success(nil))
 
+        case "getDeviceModel":
+            reply(.success(UIDevice.current.model))
+
         case "scanQRCode":
             presentQRScanner(reply: reply)
 

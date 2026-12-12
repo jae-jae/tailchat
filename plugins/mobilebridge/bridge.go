@@ -173,9 +173,11 @@ func attachWith(ctx context.Context, api model.AppAPI, native nativeTransport, r
 	ch, unsubEvents := api.Subscribe()
 	c.unsubs = append(c.unsubs, unsubEvents)
 
-	// Drain any shares queued before Go finished booting.
+	// Drain any shares queued before Go finished booting and heal placeholder device names
+	// (e.g. "localhost" or "TailChat-android") via native OS APIs if needed.
 	if native.Available() {
 		go c.FlushOutbox(loopCtx)
+		go c.syncPlaceholderDeviceName(loopCtx)
 	}
 
 	// Sync initial foreground transfer state.
@@ -397,4 +399,41 @@ func DrainOutboxDir(ctx context.Context, outboxDir string, api model.AppAPI) (in
 		}
 	}
 	return processed, nil
+}
+
+func isPlaceholderMobileName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "localhost", "localhost.localdomain", "ip6-localhost", "127.0.0.1", "::1", "tailchat-ios", "tailchat-android":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Controller) syncPlaceholderDeviceName(ctx context.Context) {
+	if c.api == nil || c.native == nil || !c.native.Available() {
+		return
+	}
+	cfg := c.api.Config()
+	if !isPlaceholderMobileName(cfg.DeviceName) {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var modelName string
+	if err := c.native.Call(callCtx, "getDeviceModel", nil, &modelName); err != nil {
+		return
+	}
+	modelName = strings.TrimSpace(modelName)
+	if isPlaceholderMobileName(modelName) {
+		return
+	}
+	cfg = c.api.Config()
+	if !isPlaceholderMobileName(cfg.DeviceName) {
+		return
+	}
+	cfg.DeviceName = modelName
+	if err := c.api.UpdateConfig(ctx, cfg); err != nil {
+		log.Printf("mobilebridge: failed to apply detected device model %q: %v", modelName, err)
+	}
 }

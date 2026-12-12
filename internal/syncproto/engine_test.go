@@ -2523,3 +2523,120 @@ func TestIOSSandboxContainerRotationHealsDownloadDirAndLocalPaths(t *testing.T) 
 		t.Fatalf("expected new file assembled in %q, got %+v", newDLDir, sentMsg.File)
 	}
 }
+
+func TestPlaceholderLocalhostAutoMigratesAndPropagatesToPeers(t *testing.T) {
+	ctx := context.Background()
+	net := newMemNetwork()
+
+	// 1. Pre-seed an existing iOS store whose identity and config were saved as "localhost".
+	st := newMemStore()
+	signPub, signPriv, err := model.GenerateEd25519Keypair()
+	if err != nil {
+		t.Fatalf("GenerateEd25519Keypair(sign): %v", err)
+	}
+	grpPub, grpPriv, err := model.GenerateEd25519Keypair()
+	if err != nil {
+		t.Fatalf("GenerateEd25519Keypair(group): %v", err)
+	}
+	origID := model.LocalIdentity{
+		DeviceID:        "dev-ios-legacy-" + model.NewULID(),
+		NodePrivateKey:  "priv-ios-legacy",
+		PresharedKey:    "psk-ios-legacy",
+		SignPublicKey:   signPub,
+		SignPrivateKey:  signPriv,
+		GroupID:         "grp-" + model.NewULID(),
+		GroupPublicKey:  grpPub,
+		GroupPrivateKey: grpPriv,
+		DeviceName:      "localhost",
+		Platform:        "ios",
+		RouteEpoch:      1,
+	}
+	if err := st.SaveIdentity(origID); err != nil {
+		t.Fatalf("SaveIdentity: %v", err)
+	}
+	if err := st.SaveConfig(model.AppConfig{
+		DeviceName: "localhost",
+		DERP:       model.DefaultDERPConfig(),
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	dlDir := t.TempDir()
+	svc, err := syncproto.NewService(st, newMemCAS(), newMemTransport(net), syncproto.Options{
+		Platform:            "ios",
+		DefaultDeviceName:   "iPhone 17 Pro",
+		DownloadDir:         dlDir,
+		AntiEntropyInterval: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close(context.Background()) })
+
+	if got := svc.Identity().DeviceName; got != "iPhone 17 Pro" {
+		t.Fatalf("migrated Identity.DeviceName = %q, want %q", got, "iPhone 17 Pro")
+	}
+	if got := svc.Config().DeviceName; got != "iPhone 17 Pro" {
+		t.Fatalf("migrated Config.DeviceName = %q, want %q", got, "iPhone 17 Pro")
+	}
+
+	// 2. Pair with a second node, then rename the iPhone and verify the peer learns the updated name via Hello sync.
+	peer := newTestNode(t, net, "MacBook Pro", 0, 2)
+	code, _, err := svc.CreatePairingCode(ctx, 60)
+	if err != nil {
+		t.Fatalf("CreatePairingCode: %v", err)
+	}
+	if err := peer.svc.JoinWithPairingCode(ctx, code); err != nil {
+		t.Fatalf("JoinWithPairingCode: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "peer sees iPhone 17 Pro", func() bool {
+		devs, _ := peer.svc.ListDevices(false)
+		for _, d := range devs {
+			if d.DeviceID == origID.DeviceID && d.Name == "iPhone 17 Pro" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// User renames their iPhone; peer must observe the updated name automatically.
+	cfg := svc.Config().Clone()
+	cfg.DeviceName = "Jaeger's iPhone"
+	if err := svc.UpdateConfig(ctx, cfg); err != nil {
+		t.Fatalf("UpdateConfig(rename): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "peer learns renamed iPhone", func() bool {
+		devs, _ := peer.svc.ListDevices(false)
+		for _, d := range devs {
+			if d.DeviceID == origID.DeviceID && d.Name == "Jaeger's iPhone" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 3. Restarting with a different DefaultDeviceName must NOT overwrite the user's custom name.
+	if err := svc.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	svc2, err := syncproto.NewService(st, newMemCAS(), newMemTransport(net), syncproto.Options{
+		Platform:            "ios",
+		DefaultDeviceName:   "iPhone 18 Pro",
+		DownloadDir:         dlDir,
+		AntiEntropyInterval: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewService(restart): %v", err)
+	}
+	if err := svc2.Start(ctx); err != nil {
+		t.Fatalf("Start(restart): %v", err)
+	}
+	t.Cleanup(func() { _ = svc2.Close(context.Background()) })
+
+	if got := svc2.Config().DeviceName; got != "Jaeger's iPhone" {
+		t.Fatalf("custom user DeviceName overwritten on restart: got %q, want %q", got, "Jaeger's iPhone")
+	}
+}

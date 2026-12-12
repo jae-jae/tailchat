@@ -57,10 +57,7 @@ func setupPersistentLog(dataDir string) func() {
 
 func main() {
 	defaultDataDir := defaultAppDataDir()
-	defaultHost, _ := os.Hostname()
-	if defaultHost == "" {
-		defaultHost = "TailChat-" + runtimePlatform()
-	}
+	defaultHost := detectDefaultDeviceName()
 
 	dataDir := flag.String("data-dir", defaultDataDir, "Directory for SQLite database, CAS chunks, and downloaded files")
 	deviceName := flag.String("name", defaultHost, "Default display name for this device")

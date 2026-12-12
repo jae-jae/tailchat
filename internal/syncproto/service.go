@@ -414,6 +414,7 @@ func (s *Service) UpdateConfig(ctx context.Context, cfg model.AppConfig) error {
 	s.mu.Lock()
 	s.cfg = cfg.Clone()
 	id := s.identity
+	runCtx := s.ctx
 	nameChanged := cfg.DeviceName != id.DeviceName
 	if nameChanged {
 		id.DeviceName = cfg.DeviceName
@@ -433,6 +434,13 @@ func (s *Service) UpdateConfig(ctx context.Context, cfg model.AppConfig) error {
 		s.memberMu.Unlock()
 		if updated {
 			s.emit(model.AppEvent{Type: model.EventDevicesUpdated})
+		}
+		if runCtx != nil {
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				s.syncAllPeers(runCtx)
+			}()
 		}
 	}
 
@@ -1301,7 +1309,16 @@ func (s *Service) loadOrCreateIdentity() (model.LocalIdentity, error) {
 		return model.LocalIdentity{}, err
 	}
 	if existing != nil && existing.DeviceID != "" {
-		return *existing, nil
+		id := *existing
+		if isPlaceholderDeviceName(id.DeviceName) {
+			if candidate := strings.TrimSpace(s.opts.DefaultDeviceName); !isPlaceholderDeviceName(candidate) {
+				id.DeviceName = candidate
+				if err := s.store.SaveIdentity(id); err != nil {
+					return model.LocalIdentity{}, err
+				}
+			}
+		}
+		return id, nil
 	}
 	if s.opts.IdentityGenerator == nil {
 		return model.LocalIdentity{}, errors.New("no stored identity and IdentityGenerator is nil")
@@ -1367,7 +1384,7 @@ func (s *Service) loadOrCreateConfig(id model.LocalIdentity) (model.AppConfig, e
 	if existing != nil {
 		cfg := *existing
 		changed := false
-		if cfg.DeviceName == "" {
+		if cfg.DeviceName == "" || (isPlaceholderDeviceName(cfg.DeviceName) && !isPlaceholderDeviceName(id.DeviceName)) {
 			cfg.DeviceName = id.DeviceName
 			changed = true
 		}
@@ -1570,6 +1587,15 @@ func (s *Service) effectiveDownloadDir() string {
 
 func isIOSSandboxPlatform(platform string) bool {
 	return runtime.GOOS == "ios" || strings.EqualFold(strings.TrimSpace(platform), "ios")
+}
+
+func isPlaceholderDeviceName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "localhost", "localhost.localdomain", "ip6-localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
 }
 
 const iosSandboxContainerMarker = "/Containers/Data/Application/"

@@ -1,5 +1,6 @@
 package dev.mygo
 
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -90,6 +91,19 @@ class MobileBridgePlugin : MyGoPlugin {
                     pendingShares.clear()
                 }
                 reply.success(drained)
+            }
+
+            "getDeviceModel" -> {
+                val model = (Build.MODEL ?: "").trim()
+                val manufacturer = (Build.MANUFACTURER ?: "").trim()
+                val label = when {
+                    model.isEmpty() -> manufacturer
+                    manufacturer.isEmpty() -> model
+                    model.startsWith(manufacturer, ignoreCase = true) ||
+                        model.startsWith("Pixel", ignoreCase = true) -> model
+                    else -> "${manufacturer.replaceFirstChar { it.uppercase() }} $model"
+                }
+                reply.success(label)
             }
 
             "scanQRCode" -> {
