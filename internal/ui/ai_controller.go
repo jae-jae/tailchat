@@ -15,6 +15,7 @@ type AIController interface {
 	SetPort(ctx context.Context, port int) error
 	RegenerateToken(ctx context.Context) error
 	CLIPath() string
+	DataDir() string
 }
 
 // RunOptions configures optional desktop/mobile integrations passed to RunWithOptions.

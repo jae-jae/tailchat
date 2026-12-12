@@ -31,6 +31,7 @@ type ViewSnapshot struct {
 	AIStatus         aiapi.Status
 	AIAvailable      bool
 	AICLIPath        string
+	AIDataDir        string
 	ToastText        string
 	ToastIsErr       bool
 	ToastExpiresAt   time.Time
@@ -487,8 +488,10 @@ func (s *State) Snapshot() ViewSnapshot {
 	aiAvail := s.aiCtrl != nil
 	aiSt := s.aiStatus
 	aiCLI := "tailchat"
+	aiDataDir := ""
 	if s.aiCtrl != nil {
 		aiCLI = s.aiCtrl.CLIPath()
+		aiDataDir = s.aiCtrl.DataDir()
 	}
 
 	return ViewSnapshot{
@@ -506,6 +509,7 @@ func (s *State) Snapshot() ViewSnapshot {
 		AIStatus:         aiSt,
 		AIAvailable:      aiAvail,
 		AICLIPath:        aiCLI,
+		AIDataDir:        aiDataDir,
 		ToastText:        toastTxt,
 		ToastIsErr:       toastErr,
 		ToastExpiresAt:   s.toastExpiresAt,

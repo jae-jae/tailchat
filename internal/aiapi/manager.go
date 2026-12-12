@@ -58,6 +58,11 @@ func (m *Manager) CLIPath() string {
 	return "tailchat"
 }
 
+// DataDir returns the TailChat data directory where ai-api.json is written.
+func (m *Manager) DataDir() string {
+	return m.srv.dataDir
+}
+
 // Status returns the current server status snapshot.
 func (m *Manager) Status() Status {
 	return m.srv.Status()

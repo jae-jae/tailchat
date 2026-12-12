@@ -616,3 +616,33 @@ func TestServerConcurrentRequestsDuringHotReload(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 }
+
+func TestInstallSkillPromptLocalizedAndSecretFree(t *testing.T) {
+	zhPrompt := InstallSkillPrompt("zh", "/Applications/TailChat.app/Contents/MacOS/tailchat", "/Users/demo/Library/Application Support/tailchat", 19842)
+	for _, want := range []string{
+		"tailchat-send",
+		"SKILL.md",
+		"/Applications/TailChat.app/Contents/MacOS/tailchat",
+		"ai-api.json",
+		"/api/v1/send/text",
+		"/api/v1/send/file",
+		"127.0.0.1:19842",
+	} {
+		if !strings.Contains(zhPrompt, want) {
+			t.Fatalf("zh InstallSkillPrompt missing %q:\n%s", want, zhPrompt)
+		}
+	}
+
+	enPrompt := InstallSkillPrompt("en", "tailchat", "/home/demo/.config/tailchat", 29842)
+	for _, want := range []string{
+		"Install the TailChat",
+		"tailchat-send",
+		"SKILL.md",
+		"ai-api.json",
+		"127.0.0.1:29842",
+	} {
+		if !strings.Contains(enPrompt, want) {
+			t.Fatalf("en InstallSkillPrompt missing %q:\n%s", want, enPrompt)
+		}
+	}
+}

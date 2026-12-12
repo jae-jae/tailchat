@@ -2982,6 +2982,21 @@ func TestDesktopSettingsAITabFlow(t *testing.T) {
 		t.Fatalf("unexpected copied MCP JSON: %q", copiedText)
 	}
 
+	// Copy Install Skill Prompt -> must include tailchat-send SKILL.md instructions without leaking raw token.
+	if !tt.HasText("安装 AI Skill") {
+		t.Fatalf("expected Install AI Skill card; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("复制安装 Skill 提示词"); err != nil {
+		t.Fatalf("click copy install skill prompt: %v", err)
+	}
+	tt.Frame()
+	if !strings.Contains(copiedText, "tailchat-send") || !strings.Contains(copiedText, "SKILL.md") || !strings.Contains(copiedText, "ai-api.json") {
+		t.Fatalf("unexpected install skill prompt: %q", copiedText)
+	}
+	if strings.Contains(copiedText, snap.Config.AIToken) {
+		t.Fatalf("install skill prompt must not embed raw bearer token")
+	}
+
 	// Copy Token -> must use concealed clipboard flag.
 	if err := tt.Click("复制 Token"); err != nil {
 		t.Fatalf("click copy token: %v", err)

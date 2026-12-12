@@ -425,6 +425,11 @@ type uiStrings struct {
 	AIDisabledToast     string
 	AIPortAppliedToast  string
 	AIApplyFailPref     string
+	AISkillTitle        string
+	AISkillDesc         string
+	AISkillPreview      string
+	AICopySkillPrompt   string
+	AISkillPromptCopied string
 
 	// Settings validation errors
 	ErrInvalidRegionID    string
@@ -723,6 +728,11 @@ var stringsEN = uiStrings{
 	AIDisabledToast:     "Local AI service disabled",
 	AIPortAppliedToast:  "AI service port updated",
 	AIApplyFailPref:     "AI service error: ",
+	AISkillTitle:        "Install AI Skill",
+	AISkillDesc:         "Copy this prompt and send it to Claude Code, Codex, Cursor, or any AI assistant to install the tailchat-send skill automatically (reads ai-api.json dynamically, no token exposed).",
+	AISkillPreview:      "Install the TailChat send skill (tailchat-send) so that whenever I ask to send text or files to TailChat…",
+	AICopySkillPrompt:   "Copy Install Skill Prompt",
+	AISkillPromptCopied: "Install Skill prompt copied — paste it to your AI assistant",
 
 	ErrInvalidRegionID:    "Invalid Region ID",
 	ErrInvalidDERPPort:    "Invalid DERP port",
@@ -1016,6 +1026,11 @@ var stringsZH = uiStrings{
 	AIDisabledToast:     "已关闭本地 AI 服务",
 	AIPortAppliedToast:  "已应用 AI 服务端口",
 	AIApplyFailPref:     "AI 服务操作失败：",
+	AISkillTitle:        "安装 AI Skill",
+	AISkillDesc:         "复制下方提示词发给 Claude Code、Codex、Cursor、Antigravity 等 AI 助手，即可自动安装 tailchat-send Skill（动态读取 ai-api.json，不含明文密钥）。",
+	AISkillPreview:      "请帮我安装 TailChat 的发送 Skill（tailchat-send），以后当我说「发到 TailChat」或「发到手机」时，自动发送到本机 TailChat…",
+	AICopySkillPrompt:   "复制安装 Skill 提示词",
+	AISkillPromptCopied: "已复制安装 Skill 提示词，发送给 AI 即可自动安装",
 
 	ErrInvalidRegionID:    "Region ID 无效",
 	ErrInvalidDERPPort:    "DERP 端口无效",

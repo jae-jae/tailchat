@@ -1714,7 +1714,7 @@ func (a *App) renderSettingsAITab(c *mygoui.Context, snap ViewSnapshot, t uiStri
 			}
 		})
 
-		// Card 2: Access Credential (Bearer Token).
+		// Card 2: Access Credential (Bearer Token) — compact single-row bar.
 		settingsSectionCard(c, func() {
 			mygoui.Text(c, t.AITokenTitle).FontSize(12.5).Bold().TextColor(p.Ink)
 
@@ -1724,27 +1724,27 @@ func (a *App) renderSettingsAITab(c *mygoui.Context, snap ViewSnapshot, t uiStri
 				tokenDisplay = t.AITokenEmptyHint
 				tokenColor = p.InkMuted
 			}
-			mygoui.Row(c).
-				Padding(7, 10).
-				Gap(8).
-				Radius(9).
-				Background(p.Surface).
-				Border(1, p.Border).
-				AlignItems(mygoui.Center).
-				FillWidth().
-				Children(func() {
-					tokText := mygoui.Text(c, tokenDisplay).
-						FontSize(11.5).
-						TextColor(tokenColor).
-						Grow(1).
-						MinWidth(0).
-						SingleLine()
-					if activeToken != "" {
-						tokText.Font("SF Mono, Menlo, monospace")
-					}
-				})
+			mygoui.Row(c).Gap(6).AlignItems(mygoui.Center).FillWidth().Children(func() {
+				mygoui.Row(c).
+					Padding(6, 9).
+					Radius(9).
+					Background(p.Surface).
+					Border(1, p.Border).
+					AlignItems(mygoui.Center).
+					Grow(1).
+					MinWidth(0).
+					Children(func() {
+						tokText := mygoui.Text(c, tokenDisplay).
+							FontSize(11.5).
+							TextColor(tokenColor).
+							Grow(1).
+							MinWidth(0).
+							SingleLine()
+						if activeToken != "" {
+							tokText.Font("SF Mono, Menlo, monospace")
+						}
+					})
 
-			mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).FillWidth().Children(func() {
 				canCopyTok := activeToken != ""
 				if zenPillBtn(c, "btn-ai-copy-token", t.AICopyToken, false, !canCopyTok).Clicked() && canCopyTok {
 					if err := a.writeClipboardText(activeToken, true); err != nil {
@@ -1759,7 +1759,43 @@ func (a *App) renderSettingsAITab(c *mygoui.Context, snap ViewSnapshot, t uiStri
 			})
 		})
 
-		// Card 3: Quick Connect (MCP & CLI).
+		// Card 3: One-click Install AI Skill Prompt (placed prominently so users see it immediately).
+		settingsSectionCard(c, func() {
+			mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).FillWidth().Children(func() {
+				mygoui.Text(c, t.AISkillTitle).FontSize(12.5).Bold().TextColor(p.Ink)
+				mygoui.Spacer(c)
+				if zenPillBtn(c, "btn-ai-copy-skill-prompt", t.AICopySkillPrompt, true, false).Clicked() {
+					lang := "en"
+					if a.settingsDraft.SelectedLocale() == LocaleZH {
+						lang = "zh"
+					}
+					prompt := aiapi.InstallSkillPrompt(lang, snap.AICLIPath, snap.AIDataDir, activePort)
+					if err := a.writeClipboardText(prompt, false); err != nil {
+						a.state.SetToast(t.CopyFailedPref+err.Error(), true)
+					} else {
+						a.state.SetToast(t.AISkillPromptCopied, false)
+					}
+				}
+			})
+
+			mygoui.Text(c, t.AISkillDesc).FontSize(11).TextColor(p.InkMuted).Wrap()
+
+			mygoui.Column(c).
+				Padding(7, 9).
+				Radius(9).
+				Background(p.Surface).
+				Border(1, p.Border).
+				FillWidth().
+				Children(func() {
+					mygoui.Text(c, t.AISkillPreview).
+						FontSize(11).
+						TextColor(p.InkSecondary).
+						Wrap().
+						FillWidth()
+				})
+		})
+
+		// Card 4: Quick Connect (MCP & CLI).
 		settingsSectionCard(c, func() {
 			mygoui.Text(c, t.AIQuickConnectTitle).FontSize(12.5).Bold().TextColor(p.Ink)
 			ready := activeEnabled && activeToken != ""
