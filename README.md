@@ -9,6 +9,7 @@
 Built with [**MyGo**](https://github.com/egoist/mygo) GPU-native UI · [**Tailscale Tailcat**](https://github.com/tailscale/tailcat) userspace WireGuard tunnels
 
 [![Release](https://img.shields.io/github/v/release/jae-jae/tailchat?color=0A84FF)](https://github.com/jae-jae/tailchat/releases/latest)
+[![App Store](https://img.shields.io/badge/App%20Store-iOS%20%26%20iPadOS-0D96F6?logo=apple&logoColor=white)](https://apps.apple.com/app/id6845945222)
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![UI](https://img.shields.io/badge/UI-MyGo%20GPU%20Native-2563EB)](#highlights)
 [![Transport](https://img.shields.io/badge/Transport-Tailscale%20Tailcat-0F172A)](#highlights)
@@ -63,10 +64,11 @@ English | [简体中文](README.zh-CN.md)
 
 ### Download Prebuilt Packages
 
-Grab the latest signed binaries from [**GitHub Releases**](https://github.com/jae-jae/tailchat/releases/latest) (verified via `SHA256SUMS.txt`):
+Grab the latest signed desktop binaries from [**GitHub Releases**](https://github.com/jae-jae/tailchat/releases/latest) (verified via `SHA256SUMS.txt`), or install the iOS & iPadOS app directly from the [**App Store**](https://apps.apple.com/app/id6845945222):
 
 | Platform | Architectures | Packages |
 | --- | --- | --- |
+| **iOS / iPadOS** | iPhone & iPad (`iOS 17+`) | [**App Store**](https://apps.apple.com/app/id6845945222) |
 | **macOS** | `arm64`, `amd64` | `.dmg`, `.tar.gz` |
 | **Windows** | `amd64`, `arm64` | `-setup.exe` installer, portable `.zip` |
 | **Linux** | `amd64`, `arm64` | `.deb`, `.rpm`, `.tar.gz` |

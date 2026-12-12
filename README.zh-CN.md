@@ -9,6 +9,7 @@
 基于 [**MyGo**](https://github.com/egoist/mygo) GPU 自绘原生界面 · [**Tailscale Tailcat**](https://github.com/tailscale/tailcat) 纯用户态 WireGuard 加密隧道
 
 [![Release](https://img.shields.io/github/v/release/jae-jae/tailchat?color=0A84FF)](https://github.com/jae-jae/tailchat/releases/latest)
+[![App Store](https://img.shields.io/badge/App%20Store-iOS%20%26%20iPadOS-0D96F6?logo=apple&logoColor=white)](https://apps.apple.com/app/id6845945222)
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![UI](https://img.shields.io/badge/UI-MyGo%20GPU%20Native-2563EB)](#核心特性)
 [![Transport](https://img.shields.io/badge/Transport-Tailscale%20Tailcat-0F172A)](#核心特性)
@@ -63,10 +64,11 @@
 
 ### 直接下载安装包
 
-前往 [**GitHub Releases**](https://github.com/jae-jae/tailchat/releases/latest) 下载最新签名版本（附 `SHA256SUMS.txt` 校验）：
+前往 [**GitHub Releases**](https://github.com/jae-jae/tailchat/releases/latest) 下载桌面端与无头节点最新签名版本（附 `SHA256SUMS.txt` 校验），或前往 [**App Store**](https://apps.apple.com/app/id6845945222) 直接下载 iOS / iPadOS 正式版：
 
-| 平台 | 架构 | 安装包格式 |
+| 平台 | 架构 | 安装包 / 下载渠道 |
 | --- | --- | --- |
+| **iOS / iPadOS** | iPhone / iPad（`iOS 17+`） | [**App Store 下载**](https://apps.apple.com/app/id6845945222) |
 | **macOS** | `arm64`, `amd64` | `.dmg`, `.tar.gz` |
 | **Windows** | `amd64`, `arm64` | `-setup.exe` 安装程序, 绿色 `.zip` |
 | **Linux** | `amd64`, `arm64` | `.deb`, `.rpm`, `.tar.gz` |
