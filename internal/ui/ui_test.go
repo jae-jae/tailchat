@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -26,23 +27,26 @@ type mockAppAPI struct {
 	mu          sync.Mutex
 	identity    model.LocalIdentity
 	config      model.AppConfig
+	channels    []model.Channel
 	messages    []model.Message
 	devices     []model.Device
 	peers       []model.PeerConnStatus
 	transfers   map[string]model.TransferTask
 	subs        map[int]chan model.AppEvent
 	nextSubID   int
+	nextChNo    int
 	nextMsgNo   int
 	nextPairSeq int
 
-	joinedCodes     []string
-	revokedIDs      []string
-	updatedDERPs    []model.DERPConfig
-	downloadedHash  []string
-	sentFiles       []string
-	lastSearch      string
-	cancelPairCnt   int
-	clearedAllCount int
+	joinedCodes      []string
+	revokedIDs       []string
+	updatedDERPs     []model.DERPConfig
+	downloadedHash   []string
+	sentFiles        []string
+	lastSearch       string
+	cancelPairCnt    int
+	clearedAllCount  int
+	clearedChannels  []string
 	resolvedHashes   []string
 	resolvePaths     map[string]string
 	localDirectAddrs []string
@@ -67,9 +71,20 @@ func newMockAppAPI() *mockAppAPI {
 			MinimizeToTray:       true,
 			GlobalHotkey:         "CmdOrCtrl+Shift+T",
 		},
+		channels: []model.Channel{
+			{
+				ChannelID: model.DefaultChannelID,
+				Name:      "",
+				IsDefault: true,
+				Members:   []string{"dev-self-001", "dev-peer-002"},
+				CreatedAt: now - 120_000,
+				UpdatedAt: now - 120_000,
+			},
+		},
 		messages: []model.Message{
 			{
 				MsgID:          "msg-001",
+				ChannelID:      model.DefaultChannelID,
 				AuthorDeviceID: "dev-peer-002",
 				AuthorName:     "iPhone 16",
 				AuthorSeq:      1,
@@ -79,6 +94,7 @@ func newMockAppAPI() *mockAppAPI {
 			},
 			{
 				MsgID:          "msg-002",
+				ChannelID:      model.DefaultChannelID,
 				AuthorDeviceID: "dev-peer-002",
 				AuthorName:     "iPhone 16",
 				AuthorSeq:      2,
@@ -180,11 +196,187 @@ func (m *mockAppAPI) UpdateDERP(_ context.Context, derp model.DERPConfig) error 
 	return nil
 }
 
-func (m *mockAppAPI) SendText(_ context.Context, text string) (*model.Message, error) {
+func (m *mockAppAPI) ListChannels() ([]model.Channel, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []model.Channel
+	for _, ch := range m.channels {
+		if ch.Deleted {
+			continue
+		}
+		out = append(out, ch.Clone())
+	}
+	return out, nil
+}
+
+func (m *mockAppAPI) GetChannel(channelID string) (*model.Channel, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := model.NormalizeChannelID(channelID)
+	for _, ch := range m.channels {
+		if ch.ChannelID == id && !ch.Deleted {
+			c := ch.Clone()
+			return &c, nil
+		}
+	}
+	return nil, fmt.Errorf("channel %q not found", channelID)
+}
+
+func (m *mockAppAPI) CreateChannel(_ context.Context, name string, memberDeviceIDs []string) (*model.Channel, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, fmt.Errorf("channel name cannot be empty")
+	}
+	seen := make(map[string]bool, len(memberDeviceIDs))
+	var members []string
+	for _, id := range memberDeviceIDs {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			members = append(members, id)
+		}
+	}
+	if len(members) == 0 {
+		return nil, fmt.Errorf("channel must have at least one member")
+	}
+	sort.Strings(members)
+
+	m.mu.Lock()
+	m.nextChNo++
+	now := time.Now().UnixMilli()
+	ch := model.Channel{
+		ChannelID: fmt.Sprintf("ch-%03d", m.nextChNo),
+		Name:      trimmed,
+		Members:   members,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	m.channels = append(m.channels, ch.Clone())
+	m.mu.Unlock()
+	m.emit(model.AppEvent{Type: model.EventChannelsUpdated, ChannelID: ch.ChannelID})
+	return &ch, nil
+}
+
+func (m *mockAppAPI) RenameChannel(_ context.Context, channelID, newName string) error {
+	id := model.NormalizeChannelID(channelID)
+	trimmed := strings.TrimSpace(newName)
+	if id != model.DefaultChannelID && trimmed == "" {
+		return fmt.Errorf("channel name cannot be empty")
+	}
+	m.mu.Lock()
+	found := false
+	for i := range m.channels {
+		if m.channels[i].ChannelID == id && !m.channels[i].Deleted {
+			m.channels[i].Name = trimmed
+			m.channels[i].UpdatedAt = time.Now().UnixMilli()
+			found = true
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !found {
+		return fmt.Errorf("channel %q not found", channelID)
+	}
+	m.emit(model.AppEvent{Type: model.EventChannelsUpdated, ChannelID: id})
+	return nil
+}
+
+func (m *mockAppAPI) DeleteChannel(_ context.Context, channelID string) error {
+	id := model.NormalizeChannelID(channelID)
+	if id == model.DefaultChannelID {
+		return fmt.Errorf("cannot delete default channel")
+	}
+	m.mu.Lock()
+	found := false
+	for i := range m.channels {
+		if m.channels[i].ChannelID == id && !m.channels[i].Deleted {
+			m.channels[i].Deleted = true
+			m.channels[i].UpdatedAt = time.Now().UnixMilli()
+			found = true
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !found {
+		return fmt.Errorf("channel %q not found", channelID)
+	}
+	m.emit(model.AppEvent{Type: model.EventChannelsUpdated, ChannelID: id})
+	return nil
+}
+
+func (m *mockAppAPI) AddChannelMember(_ context.Context, channelID, deviceID string) error {
+	id := model.NormalizeChannelID(channelID)
+	devID := strings.TrimSpace(deviceID)
+	if devID == "" {
+		return fmt.Errorf("missing device id")
+	}
+	m.mu.Lock()
+	found := false
+	for i := range m.channels {
+		if m.channels[i].ChannelID == id && !m.channels[i].Deleted {
+			found = true
+			if !m.channels[i].HasMember(devID) {
+				m.channels[i].Members = append(m.channels[i].Members, devID)
+				sort.Strings(m.channels[i].Members)
+				m.channels[i].UpdatedAt = time.Now().UnixMilli()
+			}
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !found {
+		return fmt.Errorf("channel %q not found", channelID)
+	}
+	m.emit(model.AppEvent{Type: model.EventChannelsUpdated, ChannelID: id})
+	return nil
+}
+
+func (m *mockAppAPI) RemoveChannelMember(_ context.Context, channelID, deviceID string) error {
+	id := model.NormalizeChannelID(channelID)
+	devID := strings.TrimSpace(deviceID)
+	m.mu.Lock()
+	found := false
+	var err error
+	for i := range m.channels {
+		if m.channels[i].ChannelID == id && !m.channels[i].Deleted {
+			found = true
+			if len(m.channels[i].Members) <= 1 && m.channels[i].HasMember(devID) {
+				err = fmt.Errorf("channel must have at least one member")
+				break
+			}
+			out := m.channels[i].Members[:0]
+			for _, mem := range m.channels[i].Members {
+				if mem != devID {
+					out = append(out, mem)
+				}
+			}
+			m.channels[i].Members = out
+			m.channels[i].UpdatedAt = time.Now().UnixMilli()
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !found {
+		return fmt.Errorf("channel %q not found", channelID)
+	}
+	if err != nil {
+		return err
+	}
+	m.emit(model.AppEvent{Type: model.EventChannelsUpdated, ChannelID: id})
+	return nil
+}
+
+func (m *mockAppAPI) SendText(ctx context.Context, text string) (*model.Message, error) {
+	return m.SendTextInChannel(ctx, model.DefaultChannelID, text)
+}
+
+func (m *mockAppAPI) SendTextInChannel(_ context.Context, channelID, text string) (*model.Message, error) {
+	chID := model.NormalizeChannelID(channelID)
 	m.mu.Lock()
 	m.nextMsgNo++
 	msg := model.Message{
 		MsgID:          fmt.Sprintf("msg-%03d", m.nextMsgNo),
+		ChannelID:      chID,
 		AuthorDeviceID: m.identity.DeviceID,
 		AuthorName:     m.identity.DeviceName,
 		AuthorSeq:      uint64(m.nextMsgNo),
@@ -194,17 +386,23 @@ func (m *mockAppAPI) SendText(_ context.Context, text string) (*model.Message, e
 	}
 	m.messages = append(m.messages, msg)
 	m.mu.Unlock()
-	m.emit(model.AppEvent{Type: model.EventMessageAdded, Message: &msg})
+	m.emit(model.AppEvent{Type: model.EventMessageAdded, ChannelID: chID, Message: &msg})
 	return &msg, nil
 }
 
-func (m *mockAppAPI) SendFile(_ context.Context, filePath string) (*model.Message, error) {
+func (m *mockAppAPI) SendFile(ctx context.Context, filePath string) (*model.Message, error) {
+	return m.SendFileInChannel(ctx, model.DefaultChannelID, filePath)
+}
+
+func (m *mockAppAPI) SendFileInChannel(_ context.Context, channelID, filePath string) (*model.Message, error) {
+	chID := model.NormalizeChannelID(channelID)
 	m.mu.Lock()
 	m.nextMsgNo++
 	m.sentFiles = append(m.sentFiles, filePath)
 	hash := fmt.Sprintf("blake3-file-%d", m.nextMsgNo)
 	msg := model.Message{
 		MsgID:          fmt.Sprintf("msg-%03d", m.nextMsgNo),
+		ChannelID:      chID,
 		AuthorDeviceID: m.identity.DeviceID,
 		AuthorName:     m.identity.DeviceName,
 		AuthorSeq:      uint64(m.nextMsgNo),
@@ -221,16 +419,22 @@ func (m *mockAppAPI) SendFile(_ context.Context, filePath string) (*model.Messag
 	}
 	m.messages = append(m.messages, msg)
 	m.mu.Unlock()
-	m.emit(model.AppEvent{Type: model.EventMessageAdded, Message: &msg})
+	m.emit(model.AppEvent{Type: model.EventMessageAdded, ChannelID: chID, Message: &msg})
 	return &msg, nil
 }
 
-func (m *mockAppAPI) SendBytes(_ context.Context, fileName, mimeType string, data []byte) (*model.Message, error) {
+func (m *mockAppAPI) SendBytes(ctx context.Context, fileName, mimeType string, data []byte) (*model.Message, error) {
+	return m.SendBytesInChannel(ctx, model.DefaultChannelID, fileName, mimeType, data)
+}
+
+func (m *mockAppAPI) SendBytesInChannel(_ context.Context, channelID, fileName, mimeType string, data []byte) (*model.Message, error) {
+	chID := model.NormalizeChannelID(channelID)
 	m.mu.Lock()
 	m.nextMsgNo++
 	hash := fmt.Sprintf("blake3-bytes-%d", m.nextMsgNo)
 	msg := model.Message{
 		MsgID:          fmt.Sprintf("msg-%03d", m.nextMsgNo),
+		ChannelID:      chID,
 		AuthorDeviceID: m.identity.DeviceID,
 		AuthorName:     m.identity.DeviceName,
 		AuthorSeq:      uint64(m.nextMsgNo),
@@ -248,7 +452,7 @@ func (m *mockAppAPI) SendBytes(_ context.Context, fileName, mimeType string, dat
 	}
 	m.messages = append(m.messages, msg)
 	m.mu.Unlock()
-	m.emit(model.AppEvent{Type: model.EventMessageAdded, Message: &msg})
+	m.emit(model.AppEvent{Type: model.EventMessageAdded, ChannelID: chID, Message: &msg})
 	return &msg, nil
 }
 
@@ -287,6 +491,32 @@ func (m *mockAppAPI) ClearAllMessages(_ context.Context) error {
 	return nil
 }
 
+func (m *mockAppAPI) ClearChannelMessages(_ context.Context, channelID string) error {
+	chID := model.NormalizeChannelID(channelID)
+	m.mu.Lock()
+	m.clearedAllCount++
+	m.clearedChannels = append(m.clearedChannels, chID)
+	var removed []string
+	var kept []model.Message
+	for _, msg := range m.messages {
+		if model.NormalizeChannelID(msg.ChannelID) == chID {
+			removed = append(removed, msg.MsgID)
+		} else {
+			kept = append(kept, msg)
+		}
+	}
+	m.messages = kept
+	m.mu.Unlock()
+	for _, id := range removed {
+		m.emit(model.AppEvent{
+			Type:      model.EventMessageDeleted,
+			ChannelID: chID,
+			Message:   &model.Message{TargetMsgID: id, ChannelID: chID},
+		})
+	}
+	return nil
+}
+
 func (m *mockAppAPI) ResolveLocalFile(_ context.Context, blobHash string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -304,21 +534,41 @@ func (m *mockAppAPI) ResolveLocalFile(_ context.Context, blobHash string) (strin
 	return "", fmt.Errorf("local file not found for blob %s", blobHash)
 }
 
-func (m *mockAppAPI) ListMessages(limit int, _ string) ([]model.Message, error) {
+func (m *mockAppAPI) ListMessages(limit int, beforeMsgID string) ([]model.Message, error) {
+	return m.ListChannelMessages(model.DefaultChannelID, limit, beforeMsgID)
+}
+
+func (m *mockAppAPI) ListChannelMessages(channelID string, limit int, _ string) ([]model.Message, error) {
+	chID := model.NormalizeChannelID(channelID)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]model.Message, len(m.messages))
-	copy(out, m.messages)
+	var out []model.Message
+	for _, msg := range m.messages {
+		if model.NormalizeChannelID(msg.ChannelID) == chID {
+			out = append(out, msg)
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
 	return out, nil
 }
 
-func (m *mockAppAPI) SearchMessages(query string, _ int) ([]model.Message, error) {
+func (m *mockAppAPI) SearchMessages(query string, limit int) ([]model.Message, error) {
+	return m.SearchChannelMessages(model.DefaultChannelID, query, limit)
+}
+
+func (m *mockAppAPI) SearchChannelMessages(channelID, query string, _ int) ([]model.Message, error) {
+	chID := model.NormalizeChannelID(channelID)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lastSearch = query
 	q := strings.ToLower(query)
 	var out []model.Message
 	for _, msg := range m.messages {
+		if model.NormalizeChannelID(msg.ChannelID) != chID {
+			continue
+		}
 		if strings.Contains(strings.ToLower(msg.TextBody), q) ||
 			(msg.File != nil && strings.Contains(strings.ToLower(msg.File.FileName), q)) {
 			out = append(out, msg)
@@ -414,7 +664,11 @@ func (m *mockAppAPI) PeerStatuses() []model.PeerConnStatus {
 	return out
 }
 
-func (m *mockAppAPI) CreatePairingCode(_ context.Context, ttlSeconds int) (string, model.PairingToken, error) {
+func (m *mockAppAPI) CreatePairingCode(ctx context.Context, ttlSeconds int) (string, model.PairingToken, error) {
+	return m.CreateChannelPairingCode(ctx, model.DefaultChannelID, ttlSeconds)
+}
+
+func (m *mockAppAPI) CreateChannelPairingCode(_ context.Context, channelID string, ttlSeconds int) (string, model.PairingToken, error) {
 	m.mu.Lock()
 	m.nextPairSeq++
 	seq := m.nextPairSeq
@@ -424,6 +678,7 @@ func (m *mockAppAPI) CreatePairingCode(_ context.Context, ttlSeconds int) (strin
 	tok := model.PairingToken{
 		Version:     1,
 		GroupID:     "grp-alpha",
+		ChannelID:   model.NormalizeChannelID(channelID),
 		HostDevID:   "dev-self-001",
 		HostName:    "MacBook Pro",
 		TailcatAddr: "tc-test-addr-001",
@@ -458,8 +713,18 @@ func (m *mockAppAPI) RevokeDevice(_ context.Context, deviceID string) error {
 			m.devices[i].Revoked = true
 		}
 	}
+	for i := range m.channels {
+		out := m.channels[i].Members[:0]
+		for _, mem := range m.channels[i].Members {
+			if mem != deviceID {
+				out = append(out, mem)
+			}
+		}
+		m.channels[i].Members = out
+	}
 	m.mu.Unlock()
 	m.emit(model.AppEvent{Type: model.EventDevicesUpdated})
+	m.emit(model.AppEvent{Type: model.EventChannelsUpdated})
 	return nil
 }
 
@@ -1336,7 +1601,7 @@ func TestClearAllHistoryConfirmationFlow(t *testing.T) {
 		t.Fatalf("click 一键清空: %v", err)
 	}
 	tt.Frame()
-	if !app.clearConfirmOpen || !tt.HasText("确认清空所有聊天记录？") {
+	if !app.clearConfirmOpen || !tt.HasText("清空「默认频道」的聊天记录？") {
 		t.Fatalf("expected clear confirm modal open; open=%v texts=%v", app.clearConfirmOpen, tt.Texts())
 	}
 
@@ -1457,12 +1722,16 @@ type blockingSendAPI struct {
 }
 
 func (b *blockingSendAPI) SendFile(ctx context.Context, filePath string) (*model.Message, error) {
+	return b.SendFileInChannel(ctx, model.DefaultChannelID, filePath)
+}
+
+func (b *blockingSendAPI) SendFileInChannel(ctx context.Context, channelID, filePath string) (*model.Message, error) {
 	select {
 	case b.started <- filePath:
 	default:
 	}
 	<-b.release
-	return b.mockAppAPI.SendFile(ctx, filePath)
+	return b.mockAppAPI.SendFileInChannel(ctx, channelID, filePath)
 }
 
 func TestDropFilesDoesNotBlockUIThread(t *testing.T) {
@@ -1579,12 +1848,16 @@ func (b *blockingActionsAPI) UpdateDERP(ctx context.Context, derp model.DERPConf
 }
 
 func (b *blockingActionsAPI) CreatePairingCode(ctx context.Context, ttlSeconds int) (string, model.PairingToken, error) {
+	return b.CreateChannelPairingCode(ctx, model.DefaultChannelID, ttlSeconds)
+}
+
+func (b *blockingActionsAPI) CreateChannelPairingCode(ctx context.Context, channelID string, ttlSeconds int) (string, model.PairingToken, error) {
 	select {
 	case b.pairStarted <- struct{}{}:
 	default:
 	}
 	<-b.pairRelease
-	return b.mockAppAPI.CreatePairingCode(ctx, ttlSeconds)
+	return b.mockAppAPI.CreateChannelPairingCode(ctx, channelID, ttlSeconds)
 }
 
 func TestDownloadButtonDoesNotBlockUIThreadAndShowsLiveProgress(t *testing.T) {
@@ -2578,7 +2851,7 @@ func TestDarkModeFullViewRenderAndTabStability(t *testing.T) {
 	// Verify Clear Confirm modal renders over dark Settings modal.
 	app.clearConfirmOpen = true
 	tt.Frame()
-	if !tt.HasText("Clear all chat history?") {
+	if !tt.HasText("Clear chat history in #General?") {
 		t.Fatalf("expected Clear Confirm modal in dark mode; texts: %v", tt.Texts())
 	}
 	app.clearConfirmOpen = false
@@ -3117,6 +3390,404 @@ func TestDesktopSettingsAIPortClearEditAndConflict(t *testing.T) {
 		t.Fatalf("expected red failure badge in UI; texts=%v", tt.Texts())
 	}
 }
+
+func TestStateChannelsSwitchingUnreadAndFallback(t *testing.T) {
+	api := newMockAppAPI()
+	now := time.Now().UnixMilli()
+	// Add a second peer that is offline/custom-only to verify channel-scoped online counts,
+	// plus an unjoined channel and a joined custom channel.
+	api.devices = append(api.devices, model.Device{
+		DeviceID:   "dev-peer-003",
+		Name:       "Linux Box",
+		Platform:   "linux",
+		RouteEpoch: 1,
+	})
+	api.channels = append(api.channels,
+		model.Channel{
+			ChannelID: "ch-work",
+			Name:      "Work",
+			Members:   []string{"dev-self-001", "dev-peer-003"},
+			CreatedAt: now - 50_000,
+			UpdatedAt: now - 50_000,
+		},
+		model.Channel{
+			ChannelID: "ch-other",
+			Name:      "PrivateRoom",
+			Members:   []string{"dev-peer-002"},
+			CreatedAt: now - 40_000,
+			UpdatedAt: now - 40_000,
+		},
+	)
+	api.messages = append(api.messages, model.Message{
+		MsgID:          "msg-work-001",
+		ChannelID:      "ch-work",
+		AuthorDeviceID: "dev-peer-003",
+		AuthorName:     "Linux Box",
+		AuthorSeq:      1,
+		Kind:           model.MessageKindText,
+		TextBody:       "Initial work msg",
+		CreatedAt:      now - 20_000,
+	})
+
+	state := NewState(api)
+	var cbMu sync.Mutex
+	var activeChanges []string
+	state.SetOnActiveChannelChanged(func(chID string) {
+		cbMu.Lock()
+		activeChanges = append(activeChanges, chID)
+		cbMu.Unlock()
+	})
+	var remoteMsgs []model.Message
+	state.SetOnRemoteMessage(func(msg model.Message) {
+		cbMu.Lock()
+		remoteMsgs = append(remoteMsgs, msg)
+		cbMu.Unlock()
+	})
+
+	state.Start(context.Background())
+	t.Cleanup(state.Stop)
+
+	snap := state.Snapshot()
+	if snap.ActiveChannelID != model.DefaultChannelID {
+		t.Fatalf("initial ActiveChannelID = %q, want default", snap.ActiveChannelID)
+	}
+	if len(snap.JoinedChannels) != 2 || snap.JoinedChannels[0].ChannelID != model.DefaultChannelID || snap.JoinedChannels[1].ChannelID != "ch-work" {
+		t.Fatalf("unexpected JoinedChannels: %+v", snap.JoinedChannels)
+	}
+	if len(snap.OtherChannels) != 1 || snap.OtherChannels[0].ChannelID != "ch-other" {
+		t.Fatalf("unexpected OtherChannels: %+v", snap.OtherChannels)
+	}
+	if snap.OnlineCount != 1 || snap.ChannelOnlineCount != 1 {
+		t.Fatalf("expected pool & default channel online=1, got pool=%d ch=%d", snap.OnlineCount, snap.ChannelOnlineCount)
+	}
+
+	// Remote message in inactive ch-work increments unread without polluting active timeline.
+	api.emit(model.AppEvent{
+		Type:      model.EventMessageAdded,
+		ChannelID: "ch-work",
+		Message: &model.Message{
+			MsgID:          "msg-work-remote",
+			ChannelID:      "ch-work",
+			AuthorDeviceID: "dev-peer-003",
+			AuthorName:     "Linux Box",
+			Kind:           model.MessageKindText,
+			TextBody:       "Ping in work",
+			CreatedAt:      now,
+		},
+	})
+	api.mu.Lock()
+	api.messages = append(api.messages, model.Message{
+		MsgID:          "msg-work-remote",
+		ChannelID:      "ch-work",
+		AuthorDeviceID: "dev-peer-003",
+		AuthorName:     "Linux Box",
+		Kind:           model.MessageKindText,
+		TextBody:       "Ping in work",
+		CreatedAt:      now,
+	})
+	api.mu.Unlock()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if state.Snapshot().UnreadCounts["ch-work"] == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snap = state.Snapshot()
+	if snap.UnreadCounts["ch-work"] != 1 {
+		t.Fatalf("expected UnreadCounts[ch-work] == 1, got %v", snap.UnreadCounts)
+	}
+	cbMu.Lock()
+	gotRemote := append([]model.Message(nil), remoteMsgs...)
+	cbMu.Unlock()
+	if len(gotRemote) != 1 || gotRemote[0].MsgID != "msg-work-remote" {
+		t.Fatalf("expected onRemoteMessage called for inactive channel message, got %+v", gotRemote)
+	}
+	for _, m := range snap.Messages {
+		if m.MsgID == "msg-work-remote" {
+			t.Fatalf("inactive channel message leaked into active timeline")
+		}
+	}
+
+	// Switch to ch-work -> clears unread, loads ch-work messages, computes ch-work online=0 (dev-peer-003 offline) while pool online=1.
+	state.SetSearchQuery("work")
+	state.SelectChannel("ch-work")
+	snap = state.Snapshot()
+	if snap.ActiveChannelID != "ch-work" {
+		t.Fatalf("ActiveChannelID = %q, want ch-work", snap.ActiveChannelID)
+	}
+	if snap.UnreadCounts["ch-work"] != 0 {
+		t.Fatalf("expected unread cleared after SelectChannel, got %d", snap.UnreadCounts["ch-work"])
+	}
+	if snap.OnlineCount != 1 || snap.ChannelOnlineCount != 0 {
+		t.Fatalf("expected pool online=1 and ch-work online=0, got pool=%d ch=%d", snap.OnlineCount, snap.ChannelOnlineCount)
+	}
+	if len(snap.Messages) != 2 || len(snap.SearchResults) != 2 {
+		t.Fatalf("expected 2 messages and 2 search results in ch-work, got msgs=%d search=%d", len(snap.Messages), len(snap.SearchResults))
+	}
+	cbMu.Lock()
+	gotChanges := append([]string(nil), activeChanges...)
+	cbMu.Unlock()
+	if len(gotChanges) == 0 || gotChanges[len(gotChanges)-1] != "ch-work" {
+		t.Fatalf("expected onActiveChannelChanged(ch-work), got %v", gotChanges)
+	}
+
+	// SendText sends into active ch-work.
+	state.SetSearchQuery("")
+	if err := state.SendText(context.Background(), "Reply in work"); err != nil {
+		t.Fatalf("SendText in ch-work: %v", err)
+	}
+	workMsgs, _ := api.ListChannelMessages("ch-work", 50, "")
+	if len(workMsgs) != 3 {
+		t.Fatalf("expected 3 messages in ch-work, got %d", len(workMsgs))
+	}
+	defMsgs, _ := api.ListChannelMessages(model.DefaultChannelID, 50, "")
+	if len(defMsgs) != 2 {
+		t.Fatalf("expected default channel untouched (2 msgs), got %d", len(defMsgs))
+	}
+
+	// Remove self from ch-work -> auto-falls back to default channel.
+	if err := state.RemoveChannelMember(context.Background(), "ch-work", "dev-self-001"); err != nil {
+		t.Fatalf("RemoveChannelMember self: %v", err)
+	}
+	snap = state.Snapshot()
+	if snap.ActiveChannelID != model.DefaultChannelID {
+		t.Fatalf("expected fallback to default after leaving ch-work, got %q", snap.ActiveChannelID)
+	}
+	if len(snap.Messages) != 2 {
+		t.Fatalf("expected default messages reloaded after fallback, got %d", len(snap.Messages))
+	}
+
+	// Delete custom channel while active -> auto-falls back to default channel.
+	ch2, err := state.CreateChannel(context.Background(), "Temp", []string{"dev-self-001"})
+	if err != nil {
+		t.Fatalf("CreateChannel Temp: %v", err)
+	}
+	state.SelectChannel(ch2.ChannelID)
+	if state.ActiveChannelID() != ch2.ChannelID {
+		t.Fatalf("expected active %q", ch2.ChannelID)
+	}
+	if err := state.DeleteChannel(context.Background(), ch2.ChannelID); err != nil {
+		t.Fatalf("DeleteChannel Temp: %v", err)
+	}
+	if state.ActiveChannelID() != model.DefaultChannelID {
+		t.Fatalf("expected fallback to default after deleting active channel, got %q", state.ActiveChannelID())
+	}
+}
+
+func TestDesktopSchemeD1SidebarResponsiveCollapseAndToggle(t *testing.T) {
+	api := newMockAppAPI()
+	now := time.Now().UnixMilli()
+	api.channels = append(api.channels, model.Channel{
+		ChannelID: "ch-unjoined",
+		Name:      "Photos",
+		Members:   []string{"dev-peer-002"},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+
+	state := NewState(api)
+	state.Start(context.Background())
+	t.Cleanup(state.Stop)
+
+	app := NewApp(state)
+	app.runAsync = func(fn func()) { fn() }
+
+	// Wide desktop window (760x740): sidebar expanded by default.
+	tt := mygoui.NewTester(app.View, 760, 740)
+	tt.Frame()
+	if !app.sidebarExpanded {
+		t.Fatalf("expected sidebarExpanded=true at 760px width")
+	}
+	for _, want := range []string{"频道", "默认频道", "未加入的频道", "Photos", "加入", "全部设备"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected wide D1 layout to render %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// One-click Join moves Photos from OtherChannels to JoinedChannels.
+	if err := tt.Click("加入"); err != nil {
+		t.Fatalf("click 加入 on unjoined channel: %v", err)
+	}
+	tt.Frame()
+	if len(state.Snapshot().OtherChannels) != 0 || len(state.Snapshot().JoinedChannels) != 2 {
+		t.Fatalf("expected Photos joined; joined=%d other=%d", len(state.Snapshot().JoinedChannels), len(state.Snapshot().OtherChannels))
+	}
+
+	// Render 2x light & dark snapshots at 760x740 without error.
+	if img := mygoui.Render(app.View, 760, 740, 2); img == nil || img.Bounds().Dx() != 1520 {
+		t.Fatalf("expected valid 1520x1480 2x light render, got %v", img)
+	}
+	api.mu.Lock()
+	api.config.Theme = model.ThemeDark
+	api.mu.Unlock()
+	state.RefreshAll()
+	if img := mygoui.Render(app.View, 760, 740, 2); img == nil || img.Bounds().Dx() != 1520 {
+		t.Fatalf("expected valid 1520x1480 2x dark render, got %v", img)
+	}
+
+	// Manual toggle button collapses sidebar, then re-expands it.
+	if err := tt.Click("展开 / 收起频道栏"); err != nil {
+		t.Fatalf("click sidebar toggle: %v", err)
+	}
+	tt.Frame()
+	if app.sidebarExpanded {
+		t.Fatalf("expected sidebar collapsed after manual toggle")
+	}
+	if err := tt.Click("展开 / 收起频道栏"); err != nil {
+		t.Fatalf("click sidebar toggle second time: %v", err)
+	}
+	tt.Frame()
+	if !app.sidebarExpanded {
+		t.Fatalf("expected sidebar re-expanded after second toggle")
+	}
+
+	// Resizing narrower (<640px) auto-collapses; resizing back (>=640px) auto-expands.
+	tt.SetSize(500, 740)
+	tt.Frame()
+	if app.sidebarExpanded {
+		t.Fatalf("expected sidebar to auto-collapse at 500px width")
+	}
+	tt.SetSize(760, 740)
+	tt.Frame()
+	if !app.sidebarExpanded {
+		t.Fatalf("expected sidebar to auto-expand back at 760px width")
+	}
+}
+
+func TestDesktopChannelModalsAndMembersPopover(t *testing.T) {
+	api := newMockAppAPI()
+	state := NewState(api)
+	state.Start(context.Background())
+	t.Cleanup(state.Stop)
+
+	app := NewApp(state)
+	app.runAsync = func(fn func()) { fn() }
+
+	tt := mygoui.NewTester(app.View, 760, 740)
+	tt.Frame()
+
+	// 1. Create Channel Modal: open via "+", create "Design" (self pre-selected), switches to #Design.
+	if err := tt.Click("新建频道"); err != nil {
+		t.Fatalf("click 新建频道: %v", err)
+	}
+	tt.Frame()
+	if !app.createChannelOpen {
+		t.Fatalf("expected createChannelOpen=true")
+	}
+	tt.Type("Design")
+	if err := tt.Click("创建"); err != nil {
+		t.Fatalf("click 创建: %v", err)
+	}
+	tt.Frame()
+
+	if app.createChannelOpen {
+		t.Fatalf("expected create channel modal closed after submit")
+	}
+	snap := state.Snapshot()
+	if snap.ActiveChannelID == model.DefaultChannelID || ChannelDisplayName(snap.ActiveChannel(), LocaleZH) != "Design" {
+		t.Fatalf("expected switched to new channel Design, got active=%q", snap.ActiveChannelID)
+	}
+	designChID := snap.ActiveChannelID
+
+	// 2. Channel Members Popover: >=1 member guard, add second member, and Pair Device to Channel.
+	if err := tt.Click("频道成员"); err != nil {
+		t.Fatalf("click 频道成员 pill: %v", err)
+	}
+	tt.Frame()
+	if !app.channelMembersOpen || !tt.HasText("扫码配对加入本频道") {
+		t.Fatalf("expected channel members popover open; open=%v texts=%v", app.channelMembersOpen, tt.Texts())
+	}
+
+	// Attempt to uncheck the only member (MacBook Pro) -> blocked by >=1 guard.
+	if err := tt.Click("MacBook Pro"); err != nil {
+		t.Fatalf("click MacBook Pro checkbox: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("频道至少保留 1 个成员") {
+		t.Fatalf("expected >=1 member guard error; texts=%v", tt.Texts())
+	}
+
+	// Check iPhone 16 -> adds dev-peer-002 to Design.
+	if err := tt.Click("iPhone 16"); err != nil {
+		t.Fatalf("click iPhone 16 checkbox: %v", err)
+	}
+	tt.Frame()
+	if !state.Snapshot().ActiveChannel().HasMember("dev-peer-002") {
+		t.Fatalf("expected dev-peer-002 added to Design channel")
+	}
+
+	// Click "扫码配对加入本频道" -> opens Pairing modal targeting Design channel.
+	if err := tt.Click("扫码配对加入本频道"); err != nil {
+		t.Fatalf("click 扫码配对加入本频道: %v", err)
+	}
+	tt.Frame()
+	if !app.pairOpen || app.pairTargetChannelID != designChID {
+		t.Fatalf("expected pair modal open targeting %q, got open=%v target=%q", designChID, app.pairOpen, app.pairTargetChannelID)
+	}
+	if !tt.HasText("配对后将加入：默认频道 + Design") {
+		t.Fatalf("expected target channel badge in pairing modal; texts=%v", tt.Texts())
+	}
+	if app.pairToken == nil || app.pairToken.ChannelID != designChID {
+		t.Fatalf("expected generated PairingToken.ChannelID=%q, got %+v", designChID, app.pairToken)
+	}
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("close pairing modal: %v", err)
+	}
+	tt.Frame()
+
+	// 3. Channel Settings Modal: rename Design -> Product, then delete Product -> fallback to 默认频道.
+	if err := tt.Click("频道设置"); err != nil {
+		t.Fatalf("click 频道设置: %v", err)
+	}
+	tt.Frame()
+	if !app.channelSettingsOpen || !tt.HasText("删除频道") {
+		t.Fatalf("expected channel settings modal open with delete button; texts=%v", tt.Texts())
+	}
+	app.channelRenameInput = "Product"
+	tt.Frame()
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("click 保存 channel rename: %v", err)
+	}
+	tt.Frame()
+	if ChannelDisplayName(state.Snapshot().ActiveChannel(), LocaleZH) != "Product" {
+		t.Fatalf("expected channel renamed to Product, got %q", state.Snapshot().ActiveChannel().Name)
+	}
+
+	// Re-open channel settings and delete Product.
+	if err := tt.Click("频道设置"); err != nil {
+		t.Fatalf("re-open 频道设置: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("删除频道"); err != nil {
+		t.Fatalf("click 删除频道: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("确认删除 #Product？") {
+		t.Fatalf("expected delete confirmation prompt; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("确认删除"); err != nil {
+		t.Fatalf("click 确认删除: %v", err)
+	}
+	tt.Frame()
+	if state.ActiveChannelID() != model.DefaultChannelID {
+		t.Fatalf("expected active channel to fall back to default after deletion, got %q", state.ActiveChannelID())
+	}
+}
+
+func TestDesktopNotificationTitleFormatting(t *testing.T) {
+	if got := formatDesktopNotificationTitle(model.DefaultChannelID, "默认频道", "iPhone 16"); got != "TailChat · iPhone 16" {
+		t.Fatalf("default channel title = %q, want 'TailChat · iPhone 16'", got)
+	}
+	if got := formatDesktopNotificationTitle("", "General", "iPhone 16"); got != "TailChat · iPhone 16" {
+		t.Fatalf("empty channel ID title = %q, want 'TailChat · iPhone 16'", got)
+	}
+	if got := formatDesktopNotificationTitle("ch-work", "Work", "iPhone 16"); got != "TailChat · [Work] iPhone 16" {
+		t.Fatalf("custom channel title = %q, want 'TailChat · [Work] iPhone 16'", got)
+	}
+}
+
 
 
 

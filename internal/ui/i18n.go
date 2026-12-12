@@ -516,6 +516,50 @@ type uiStrings struct {
 	AudioPlayFailPref  string
 	ClosePreview       string
 	ClickToZoomHint    string
+
+	// Channels (Scheme D1)
+	DefaultChannelName          string
+	ChannelsTitle               string
+	OtherChannelsTitle          string
+	CreateChannelTip            string
+	NewChannelTitle             string
+	ChannelNameLabel            string
+	ChannelNamePlace            string
+	ChannelInitialMembers       string
+	CreateChannelBtn            string
+	JoinChannelBtn              string
+	AllDevicesBtn               string
+	ToggleSidebar               string
+	ChannelSettingsTitle        string
+	ChannelSettingsTip          string
+	ChannelRenameLabel          string
+	ChannelRenameHintDefault    string
+	SaveChannelNameBtn          string
+	DeleteChannelBtn            string
+	DeleteChannelNote           string
+	DeleteChannelConfirmTitleF  string
+	DeleteChannelConfirmBody    string
+	ConfirmDeleteBtn            string
+	ChannelMembersTitle         string
+	ChannelMembersPillTip       string
+	ChannelOnlineSummaryF       string
+	PairDeviceToChannel         string
+	PairTargetDefaultF          string
+	PairTargetChannelF          string
+	ClearChannelConfirmTitleF   string
+	ClearChannelConfirmBodyF    string
+	ErrChannelNameEmpty         string
+	ErrChannelMinOneMember      string
+	ToastChannelCreatedF        string
+	ToastChannelCreateFailPref  string
+	ToastChannelRenamed         string
+	ToastChannelRenameFailPref  string
+	ToastChannelDeleted         string
+	ToastChannelDeleteFailPref  string
+	ToastChannelJoined          string
+	ToastChannelMemberFailPref  string
+	ChannelEmptyTitleF          string
+	ChannelEmptySubtitle        string
 }
 
 var stringsEN = uiStrings{
@@ -814,6 +858,49 @@ var stringsEN = uiStrings{
 	AudioPlayFailPref:  "Cannot play audio: ",
 	ClosePreview:       "Close preview",
 	ClickToZoomHint:    "Click image to zoom",
+
+	DefaultChannelName:         "General",
+	ChannelsTitle:              "Channels",
+	OtherChannelsTitle:         "Other Channels",
+	CreateChannelTip:           "Create Channel",
+	NewChannelTitle:            "New Channel",
+	ChannelNameLabel:           "Channel Name",
+	ChannelNamePlace:           "e.g. Work, Photos, Media…",
+	ChannelInitialMembers:      "Members",
+	CreateChannelBtn:           "Create",
+	JoinChannelBtn:             "Join",
+	AllDevicesBtn:              "All Devices",
+	ToggleSidebar:              "Toggle Channels Sidebar",
+	ChannelSettingsTitle:       "Channel Settings",
+	ChannelSettingsTip:         "Channel settings",
+	ChannelRenameLabel:         "Channel Name",
+	ChannelRenameHintDefault:   "Leave blank to use default localized name (General).",
+	SaveChannelNameBtn:         "Save",
+	DeleteChannelBtn:           "Delete Channel",
+	DeleteChannelNote:          "Permanently hide this channel on all devices",
+	DeleteChannelConfirmTitleF: "Delete #%s?",
+	DeleteChannelConfirmBody:   "This will remove the channel and hide it on all paired devices.",
+	ConfirmDeleteBtn:           "Delete",
+	ChannelMembersTitle:        "Channel Members",
+	ChannelMembersPillTip:      "Manage channel members",
+	ChannelOnlineSummaryF:      "%d/%d online",
+	PairDeviceToChannel:        "Pair Device to Channel",
+	PairTargetDefaultF:         "Will join: %s",
+	PairTargetChannelF:         "Will join: %s + %s",
+	ClearChannelConfirmTitleF:  "Clear chat history in #%s?",
+	ClearChannelConfirmBodyF:   "This will sync and clear chat history in #%s on this device and all paired devices, while keeping locally saved files.",
+	ErrChannelNameEmpty:        "Channel name cannot be empty",
+	ErrChannelMinOneMember:     "Channel must keep at least 1 member",
+	ToastChannelCreatedF:       "Created #%s",
+	ToastChannelCreateFailPref: "Failed to create channel: ",
+	ToastChannelRenamed:        "Channel renamed",
+	ToastChannelRenameFailPref: "Failed to rename channel: ",
+	ToastChannelDeleted:        "Channel deleted",
+	ToastChannelDeleteFailPref: "Failed to delete channel: ",
+	ToastChannelJoined:         "Joined channel",
+	ToastChannelMemberFailPref: "Failed to update channel members: ",
+	ChannelEmptyTitleF:         "No messages in #%s yet",
+	ChannelEmptySubtitle:       "Type below or drop files here to share with channel members.",
 }
 
 var stringsZH = uiStrings{
@@ -1112,6 +1199,49 @@ var stringsZH = uiStrings{
 	AudioPlayFailPref:  "无法播放音频：",
 	ClosePreview:       "关闭预览",
 	ClickToZoomHint:    "点击图片查看大图",
+
+	DefaultChannelName:         "默认频道",
+	ChannelsTitle:              "频道",
+	OtherChannelsTitle:         "未加入的频道",
+	CreateChannelTip:           "新建频道",
+	NewChannelTitle:            "新建频道",
+	ChannelNameLabel:           "频道名称",
+	ChannelNamePlace:           "例如：工作、截图传输、影音…",
+	ChannelInitialMembers:      "选择成员设备",
+	CreateChannelBtn:           "创建",
+	JoinChannelBtn:             "加入",
+	AllDevicesBtn:              "全部设备",
+	ToggleSidebar:              "展开 / 收起频道栏",
+	ChannelSettingsTitle:       "频道设置",
+	ChannelSettingsTip:         "频道设置",
+	ChannelRenameLabel:         "频道名称",
+	ChannelRenameHintDefault:   "留空将使用默认本地化名称（默认频道）。",
+	SaveChannelNameBtn:         "保存",
+	DeleteChannelBtn:           "删除频道",
+	DeleteChannelNote:          "从所有已配对设备移除此频道",
+	DeleteChannelConfirmTitleF: "确认删除 #%s？",
+	DeleteChannelConfirmBody:   "删除后该频道将在所有已配对设备上隐藏。",
+	ConfirmDeleteBtn:           "确认删除",
+	ChannelMembersTitle:        "频道成员",
+	ChannelMembersPillTip:      "管理频道成员",
+	ChannelOnlineSummaryF:      "%d/%d 在线",
+	PairDeviceToChannel:        "扫码配对加入本频道",
+	PairTargetDefaultF:         "配对后将加入：%s",
+	PairTargetChannelF:         "配对后将加入：%s + %s",
+	ClearChannelConfirmTitleF:  "清空「%s」的聊天记录？",
+	ClearChannelConfirmBodyF:   "此操作将同步清空「%s」频道在当前设备及所有已配对设备上的聊天记录，但会保留本地已保存的文件。",
+	ErrChannelNameEmpty:        "频道名称不能为空",
+	ErrChannelMinOneMember:     "频道至少保留 1 个成员",
+	ToastChannelCreatedF:       "已创建频道 #%s",
+	ToastChannelCreateFailPref: "创建频道失败：",
+	ToastChannelRenamed:        "已更新频道名称",
+	ToastChannelRenameFailPref: "重命名频道失败：",
+	ToastChannelDeleted:        "已删除频道",
+	ToastChannelDeleteFailPref: "删除频道失败：",
+	ToastChannelJoined:         "已加入频道",
+	ToastChannelMemberFailPref: "更新频道成员失败：",
+	ChannelEmptyTitleF:         "#%s 暂无消息",
+	ChannelEmptySubtitle:       "在下方输入文字或拖入文件，发送给本频道成员。",
 }
 
 func tr(loc Locale) uiStrings {

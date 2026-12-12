@@ -72,21 +72,55 @@ type App struct {
 	pendingDirMu       sync.Mutex
 	pendingDownloadDir *string
 
+	// Scheme D1 · Collapsible channel sidebar & channel popover/modal state.
+	sidebarInit               bool
+	sidebarExpanded           bool
+	sidebarManualCollapsed    bool
+	lastViewportNarrow        bool
+	otherChannelsCollapsed    bool
+	channelMembersOpen        bool
+	channelMembersErr         string
+	channelMembersBusy        bool
+	devicesPopoverFromSidebar bool
+
+	createChannelOpen    bool
+	createChannelName    string
+	createChannelMembers map[string]bool
+	createChannelErr     string
+	createChannelSaving  bool
+
+	channelSettingsOpen     bool
+	channelSettingsID       string
+	channelRenameInput      string
+	channelSettingsErr      string
+	channelSettingsSaving   bool
+	channelDeleteConfirming bool
+
+	pairTargetChannelID string
+
 	// Pending results from background UI operations (applied safely on UI thread).
-	asyncMu               sync.Mutex
-	pendingJoinDone       bool
-	pendingJoinErr        string
-	pendingDevicesErr     *string
-	pendingPeerDirectDone bool
-	pendingPeerDirectDev  string
-	pendingPeerDirectErr  string
-	pendingSettingsDone   bool
-	pendingSettingsErr    string
-	pendingSettingsClose  bool
-	pendingAIDone         bool
-	pendingAIErr          string
-	pendingAIPortSync     string
-	pendingPair           *pairGenResult
+	asyncMu                     sync.Mutex
+	pendingJoinDone             bool
+	pendingJoinErr              string
+	pendingDevicesErr           *string
+	pendingPeerDirectDone       bool
+	pendingPeerDirectDev        string
+	pendingPeerDirectErr        string
+	pendingSettingsDone         bool
+	pendingSettingsErr          string
+	pendingSettingsClose        bool
+	pendingAIDone               bool
+	pendingAIErr                string
+	pendingAIPortSync           string
+	pendingPair                 *pairGenResult
+	pendingCreateChannelDone    bool
+	pendingCreateChannelErr     string
+	pendingCreateChannelID      string
+	pendingChannelSettingsDone  bool
+	pendingChannelSettingsErr   string
+	pendingChannelSettingsClose bool
+	pendingChannelMembersDone   bool
+	pendingChannelMembersErr    string
 
 	// Lazily decoded embedded TailChat app icon for About tab.
 	appIconOnce sync.Once
@@ -377,6 +411,27 @@ func (a *App) drainPendingAsync() {
 	}
 	pairRes := a.pendingPair
 	a.pendingPair = nil
+	createChDone := a.pendingCreateChannelDone
+	createChErr := a.pendingCreateChannelErr
+	if createChDone {
+		a.pendingCreateChannelDone = false
+		a.pendingCreateChannelErr = ""
+		a.pendingCreateChannelID = ""
+	}
+	chSetDone := a.pendingChannelSettingsDone
+	chSetErr := a.pendingChannelSettingsErr
+	chSetClose := a.pendingChannelSettingsClose
+	if chSetDone {
+		a.pendingChannelSettingsDone = false
+		a.pendingChannelSettingsErr = ""
+		a.pendingChannelSettingsClose = false
+	}
+	chMemDone := a.pendingChannelMembersDone
+	chMemErr := a.pendingChannelMembersErr
+	if chMemDone {
+		a.pendingChannelMembersDone = false
+		a.pendingChannelMembersErr = ""
+	}
 	a.asyncMu.Unlock()
 
 	if joinDone {
@@ -445,6 +500,35 @@ func (a *App) drainPendingAsync() {
 			}
 		}
 	}
+
+	if createChDone {
+		a.createChannelSaving = false
+		if createChErr != "" {
+			a.createChannelErr = createChErr
+		} else {
+			a.createChannelErr = ""
+			a.createChannelName = ""
+			a.createChannelOpen = false
+		}
+	}
+
+	if chSetDone {
+		a.channelSettingsSaving = false
+		if chSetErr != "" {
+			a.channelSettingsErr = chSetErr
+		} else {
+			a.channelSettingsErr = ""
+			a.channelDeleteConfirming = false
+			if chSetClose {
+				a.channelSettingsOpen = false
+			}
+		}
+	}
+
+	if chMemDone {
+		a.channelMembersBusy = false
+		a.channelMembersErr = chMemErr
+	}
 }
 
 // OpenPairingModal opens the dedicated 2-tab QR-first Pairing modal (also usable from tray menu and Devices popover).
@@ -453,11 +537,23 @@ func (a *App) OpenPairingModal() {
 }
 
 func (a *App) openPairingFlow(tab int) {
+	a.openChannelPairingFlow(model.DefaultChannelID, tab)
+}
+
+func (a *App) openChannelPairingFlow(channelID string, tab int) {
+	targetChID := model.NormalizeChannelID(channelID)
+	if model.NormalizeChannelID(a.pairTargetChannelID) != targetChID {
+		a.clearPairingCode()
+	}
+	a.pairTargetChannelID = targetChID
 	a.pairErr = ""
 	a.devicesErr = ""
 	a.devicesPopoverOpen = false
+	a.channelMembersOpen = false
 	a.settingsOpen = false
 	a.clearConfirmOpen = false
+	a.createChannelOpen = false
+	a.channelSettingsOpen = false
 	a.pairTab = tab
 	a.pairOpen = true
 	if tab == 0 {
@@ -510,12 +606,13 @@ func (a *App) startPairingCodeGeneration(cancelFirst, showToast bool) {
 	seq := a.pairGenSeq
 	a.pairLoading = true
 	a.pairErr = ""
+	targetChID := model.NormalizeChannelID(a.pairTargetChannelID)
 
 	a.dispatchAsync(func() {
 		if cancelFirst {
 			_ = a.state.CancelPairing()
 		}
-		code, tok, err := a.state.CreatePairingCode(context.Background(), 300)
+		code, tok, err := a.state.CreateChannelPairingCode(context.Background(), targetChID, 300)
 		res := &pairGenResult{
 			seq:       seq,
 			showToast: showToast,
@@ -604,6 +701,7 @@ func (a *App) renderViewWithMobileTab(c *mygoui.Context, fixedTab int) {
 	// Global window shortcuts.
 	c.OnShortcut(mygoui.Cmd, mygoui.KeyF, func() {
 		a.devicesPopoverOpen = false
+		a.channelMembersOpen = false
 		a.searchOpen = true
 		a.focusSearchPending = true
 		a.searchRef.Focus()
@@ -618,6 +716,9 @@ func (a *App) renderViewWithMobileTab(c *mygoui.Context, fixedTab int) {
 	if c.Shortcut(mygoui.Cmd, mygoui.KeyEnter) && strings.TrimSpace(a.composer) != "" && !a.anyOverlayOpen() {
 		a.submitComposer()
 	}
+
+	winW, _ := c.Size()
+	a.syncSidebarWidth(winW)
 
 	root := mygoui.Column(c).Fill().Background(p.Bg)
 
@@ -637,11 +738,9 @@ func (a *App) renderViewWithMobileTab(c *mygoui.Context, fixedTab int) {
 		root.Border(2, p.Accent)
 	}
 
-	var devicesBtn, headerActions mygoui.Element
+	var channelMembersBtn, devicesBtn, allDevBtn, headerActions mygoui.Element
 
-	root.Children(func() {
-		devicesBtn, headerActions = a.renderHeader(c, snap)
-
+	renderChatPaneBody := func() {
 		if snap.Update.BannerVisible() {
 			a.renderUpdateBanner(c, snap)
 		}
@@ -656,9 +755,49 @@ func (a *App) renderViewWithMobileTab(c *mygoui.Context, fixedTab int) {
 
 		a.renderTimeline(c, snap)
 		a.renderComposer(c, snap.Locale, dragOver)
+	}
+
+	root.Children(func() {
+		if a.isSplitTitleBar() {
+			a.renderSplitTitleBarRow(c, snap)
+			mygoui.Row(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+				if a.sidebarExpanded {
+					allDevBtn = a.renderChannelSidebar(c, snap, 0, mygoui.TitleBar{}, mygo.WindowButtons{}, true)
+				}
+				mygoui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
+					channelMembersBtn, devicesBtn, headerActions = a.renderSplitAppToolbar(c, snap, winW)
+					renderChatPaneBody()
+				})
+			})
+		} else {
+			bar := c.TitleBar()
+			wb := a.customWindowButtons()
+			headerHeight := max(bar.Height, 60)
+			mygoui.Row(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+				if a.sidebarExpanded {
+					allDevBtn = a.renderChannelSidebar(c, snap, headerHeight, bar, wb, false)
+				}
+				mygoui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
+					channelMembersBtn, devicesBtn, headerActions = a.renderHeader(c, snap, winW)
+					renderChatPaneBody()
+				})
+			})
+		}
 	})
 
-	a.renderDevicesPopover(c, devicesBtn, headerActions, snap)
+	if a.devicesPopoverFromSidebar && !a.sidebarExpanded {
+		a.devicesPopoverFromSidebar = false
+	}
+	devAnchor := devicesBtn
+	devActionsAnchor := headerActions
+	if a.devicesPopoverFromSidebar && allDevBtn != (mygoui.Element{}) {
+		devAnchor = allDevBtn
+		devActionsAnchor = allDevBtn
+	}
+	a.renderDevicesPopover(c, devAnchor, devActionsAnchor, snap)
+	a.renderChannelMembersPopover(c, channelMembersBtn, headerActions, snap)
+	a.renderCreateChannelModal(c, snap)
+	a.renderChannelSettingsModal(c, snap)
 	a.renderPairingModal(c, snap)
 	a.renderSettingsModal(c, snap)
 	a.renderClearConfirmModal(c, snap)
@@ -670,7 +809,73 @@ func (a *App) renderViewWithMobileTab(c *mygoui.Context, fixedTab int) {
 }
 
 func (a *App) anyOverlayOpen() bool {
-	return a.devicesPopoverOpen || a.pairOpen || a.settingsOpen || a.clearConfirmOpen || a.lightboxOpen || a.updateModalOpen
+	return a.devicesPopoverOpen ||
+		a.channelMembersOpen ||
+		a.createChannelOpen ||
+		a.channelSettingsOpen ||
+		a.pairOpen ||
+		a.settingsOpen ||
+		a.clearConfirmOpen ||
+		a.lightboxOpen ||
+		a.updateModalOpen
+}
+
+func (a *App) syncSidebarWidth(winW float32) {
+	if winW <= 0 {
+		return
+	}
+	nowNarrow := winW < 640
+	if !a.sidebarInit {
+		a.sidebarInit = true
+		a.lastViewportNarrow = nowNarrow
+		a.sidebarExpanded = !nowNarrow
+		return
+	}
+	if nowNarrow && !a.lastViewportNarrow {
+		a.sidebarExpanded = false
+	} else if !nowNarrow && a.lastViewportNarrow && !a.sidebarManualCollapsed {
+		a.sidebarExpanded = true
+	}
+	a.lastViewportNarrow = nowNarrow
+}
+
+func (a *App) toggleSidebar(winW float32) {
+	a.sidebarExpanded = !a.sidebarExpanded
+	if winW >= 640 {
+		a.sidebarManualCollapsed = !a.sidebarExpanded
+	}
+}
+
+func channelStatusColors(p *zenPalette, snap ViewSnapshot) (dotColor, textColor, pillBg, pillBorder mygoui.Color) {
+	dotColor = p.Offline
+	textColor = p.InkMuted
+	pillBg = p.InputFill
+	pillBorder = p.Border
+	if snap.ChannelOnlineCount > 0 {
+		switch {
+		case snap.ChannelHasLANDirect:
+			dotColor = p.LANDirect
+			textColor = p.LANDirect
+			pillBg = p.LANDirectSoft
+			pillBorder = p.LANDirect.Alpha(0.28)
+		case snap.ChannelHasCustomDirect:
+			dotColor = p.CustomDirect
+			textColor = p.CustomDirect
+			pillBg = p.CustomDirectSoft
+			pillBorder = p.CustomDirectBorder
+		case snap.ChannelHasP2PDirect:
+			dotColor = p.Direct
+			textColor = p.DirectText
+			pillBg = p.DirectSoft
+			pillBorder = p.Direct.Alpha(0.28)
+		default:
+			dotColor = p.DERP
+			textColor = p.DERPText
+			pillBg = p.DERPSoft
+			pillBorder = p.DERP.Alpha(0.28)
+		}
+	}
+	return dotColor, textColor, pillBg, pillBorder
 }
 
 func headerStatusColors(p *zenPalette, snap ViewSnapshot) (dotColor, textColor, pillBg, pillBorder mygoui.Color) {
@@ -706,27 +911,490 @@ func headerStatusColors(p *zenPalette, snap ViewSnapshot) (dotColor, textColor, 
 }
 
 func (a *App) toggleDevicesPopover() {
-	a.devicesPopoverOpen = !a.devicesPopoverOpen
-	if a.devicesPopoverOpen {
-		a.pairOpen = false
-		a.settingsOpen = false
-		a.clearConfirmOpen = false
-		a.devicesErr = ""
-		a.deviceDirectErr = ""
-	} else {
+	a.toggleDevicesPopoverSource(false)
+}
+
+func (a *App) toggleDevicesPopoverSource(fromSidebar bool) {
+	if a.devicesPopoverOpen && a.devicesPopoverFromSidebar == fromSidebar {
+		a.devicesPopoverOpen = false
+		a.devicesPopoverFromSidebar = false
 		a.expandedDeviceID = ""
 		a.deviceDirectInput = ""
 		a.deviceDirectErr = ""
+		return
+	}
+	a.devicesPopoverOpen = true
+	a.devicesPopoverFromSidebar = fromSidebar
+	a.channelMembersOpen = false
+	a.pairOpen = false
+	a.settingsOpen = false
+	a.clearConfirmOpen = false
+	a.createChannelOpen = false
+	a.channelSettingsOpen = false
+	a.devicesErr = ""
+	a.deviceDirectErr = ""
+}
+
+func (a *App) toggleChannelMembersPopover() {
+	a.channelMembersOpen = !a.channelMembersOpen
+	if a.channelMembersOpen {
+		a.devicesPopoverOpen = false
+		a.devicesPopoverFromSidebar = false
+		a.pairOpen = false
+		a.settingsOpen = false
+		a.clearConfirmOpen = false
+		a.createChannelOpen = false
+		a.channelSettingsOpen = false
+		a.channelMembersErr = ""
 	}
 }
 
-func (a *App) renderHeaderActions(c *mygoui.Context, snap ViewSnapshot) (mygoui.Element, mygoui.Element) {
+func (a *App) openCreateChannelModal(snap ViewSnapshot) {
+	a.devicesPopoverOpen = false
+	a.channelMembersOpen = false
+	a.pairOpen = false
+	a.settingsOpen = false
+	a.clearConfirmOpen = false
+	a.channelSettingsOpen = false
+	a.createChannelName = ""
+	a.createChannelErr = ""
+	a.createChannelSaving = false
+	a.createChannelMembers = make(map[string]bool, len(snap.Devices))
+	if snap.Identity.DeviceID != "" {
+		a.createChannelMembers[snap.Identity.DeviceID] = true
+	}
+	a.createChannelOpen = true
+}
+
+func (a *App) openChannelSettingsModal(ch model.Channel) {
+	a.devicesPopoverOpen = false
+	a.channelMembersOpen = false
+	a.pairOpen = false
+	a.settingsOpen = false
+	a.clearConfirmOpen = false
+	a.createChannelOpen = false
+	a.channelSettingsID = ch.ChannelID
+	a.channelRenameInput = ch.Name
+	a.channelSettingsErr = ""
+	a.channelSettingsSaving = false
+	a.channelDeleteConfirming = false
+	a.channelSettingsOpen = true
+}
+
+func (a *App) selectChannelAsync(channelID string) {
+	a.channelMembersOpen = false
+	a.channelMembersErr = ""
+	a.dispatchAsync(func() {
+		a.state.SelectChannel(channelID)
+	})
+}
+
+func (a *App) renderChannelSidebar(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	headerHeight float32,
+	bar mygoui.TitleBar,
+	wb mygo.WindowButtons,
+	splitMode bool,
+) mygoui.Element {
+	p := zenPal(c)
 	t := tr(snap.Locale)
-	var devicesBtn mygoui.Element
-	headerActions := mygoui.Row(c).Gap(6).AlignItems(mygoui.Center).Shrink(0).Children(func() {
+	var allDevBtn mygoui.Element
+
+	mygoui.Column(c.Key("channel-sidebar")).
+		Width(200).
+		Shrink(0).
+		FillHeight().
+		Background(p.TitleBarBg).
+		BorderWidth(0, 1, 0, 0).
+		BorderColor(p.Border).
+		Children(func() {
+			if !splitMode {
+				leftBase := float32(14)
+				if len(wb.Start) > 0 {
+					leftBase = 10
+				}
+				leftPad := max(bar.Left+10, leftBase)
+				mygoui.Row(c.Key("sidebar-brand-bar")).
+					Height(headerHeight).
+					FillWidth().
+					Padding(0, 10, 0, leftPad).
+					Gap(6).
+					AlignItems(mygoui.Center).
+					BorderWidth(0, 0, 1, 0).
+					BorderColor(p.Border).
+					DragWindow().
+					Children(func() {
+						if len(wb.Start) > 0 {
+							a.renderWindowButtons(c, snap.Locale, wb.Start, "start", false)
+						}
+						mygoui.Text(c, "TailChat").FontSize(14).Bold().TextColor(p.Ink).NoWrap()
+					})
+			}
+
+			// Sidebar channels header: "频道 / Channels" + "+" create button.
+			mygoui.Row(c.Key("sidebar-channels-header")).
+				Padding(10, 10, 6, 12).
+				Gap(6).
+				AlignItems(mygoui.Center).
+				FillWidth().
+				Children(func() {
+					mygoui.Text(c, t.ChannelsTitle).
+						FontSize(11.5).
+						FontWeight(650).
+						TextColor(p.InkSecondary).
+						Grow(1).
+						NoWrap()
+
+					addBtn := mygoui.ButtonBase(c.Key("btn-create-channel"))
+					addBg := p.Surface
+					addFg := p.InkSecondary
+					if addBtn.Pressed() {
+						addBg = p.ProgressTrack
+						addFg = p.Ink
+					} else if addBtn.Hovered() {
+						addBg = p.SurfaceHover
+						addFg = p.Ink
+					}
+					addBtn.Size(24, 24).
+						Radius(7).
+						Background(addBg).
+						Border(1, p.Border).
+						Justify(mygoui.Center).
+						AlignItems(mygoui.Center).
+						Cursor(mygoui.CursorPointer).
+						Label(t.CreateChannelTip).
+						Tooltip(t.CreateChannelTip).
+						Children(func() {
+							mygoui.Icon(c, iconPlus).Size(13, 13).TextColor(addFg)
+						})
+					if addBtn.Clicked() {
+						a.openCreateChannelModal(snap)
+					}
+				})
+
+			// Scrollable joined & unjoined channels list.
+			mygoui.Scroll(c.Key("sidebar-channels-scroll")).
+				Grow(1).
+				MinHeight(0).
+				FillWidth().
+				Children(func() {
+					mygoui.Column(c).Padding(2, 8, 8, 8).Gap(3).FillWidth().Children(func() {
+						for _, ch := range snap.JoinedChannels {
+							a.renderJoinedChannelRow(c, snap, ch)
+						}
+
+						if len(snap.OtherChannels) > 0 {
+							chevron := iconChevronDown
+							if a.otherChannelsCollapsed {
+								chevron = iconChevronRight
+							}
+							secBtn := mygoui.ButtonBase(c.Key("btn-toggle-other-channels"))
+							secBtn.Padding(10, 4, 4, 4).
+								Gap(4).
+								AlignItems(mygoui.Center).
+								FillWidth().
+								Cursor(mygoui.CursorPointer).
+								Label(t.OtherChannelsTitle).
+								Children(func() {
+									mygoui.Icon(c, chevron).Size(12, 12).TextColor(p.InkMuted)
+									mygoui.Text(c, t.OtherChannelsTitle).
+										FontSize(11).
+										FontWeight(600).
+										TextColor(p.InkMuted).
+										NoWrap()
+								})
+							if secBtn.Clicked() {
+								a.otherChannelsCollapsed = !a.otherChannelsCollapsed
+							}
+
+							if !a.otherChannelsCollapsed {
+								for _, ch := range snap.OtherChannels {
+									a.renderOtherChannelRow(c, snap, ch)
+								}
+							}
+						}
+					})
+				})
+
+			// Sidebar footer: compact "全部设备 / All Devices" button.
+			poolDot, _, _, _ := headerStatusColors(p, snap)
+			mygoui.Column(c).
+				Padding(8, 10).
+				BorderWidth(1, 0, 0, 0).
+				BorderColor(p.Border).
+				FillWidth().
+				Children(func() {
+					btn := mygoui.ButtonBase(c.Key("btn-sidebar-all-devices"))
+					bg := p.Surface
+					border := p.Border
+					fg := p.InkSecondary
+					if a.devicesPopoverOpen && a.devicesPopoverFromSidebar {
+						bg = p.AccentSoft
+						border = p.AccentBorder
+						fg = p.Accent
+					} else if btn.Pressed() {
+						bg = p.ProgressTrack
+						fg = p.Ink
+					} else if btn.Hovered() {
+						bg = p.SurfaceHover
+						fg = p.Ink
+					}
+					btn.Height(34).
+						FillWidth().
+						Padding(0, 10).
+						Gap(7).
+						Radius(10).
+						Background(bg).
+						Border(1, border).
+						AlignItems(mygoui.Center).
+						Cursor(mygoui.CursorPointer).
+						Label(t.AllDevicesBtn).
+						Tooltip(snap.ConnectivityTxt).
+						Children(func() {
+							mygoui.Icon(c, iconSmartphone).Size(14, 14).TextColor(fg)
+							mygoui.Text(c, t.AllDevicesBtn).
+								FontSize(12).
+								FontWeight(600).
+								TextColor(fg).
+								Grow(1).
+								MinWidth(0).
+								SingleLine()
+							mygoui.Row(c).
+								Padding(1.5, 6).
+								Gap(4).
+								Radius(99).
+								Background(p.InputFill).
+								AlignItems(mygoui.Center).
+								Shrink(0).
+								Children(func() {
+									mygoui.Box(c).Size(6, 6).Radius(99).Background(poolDot)
+									mygoui.Text(c, strconv.Itoa(snap.OnlineCount)).
+										FontSize(10.5).
+										FontWeight(650).
+										TextColor(p.InkSecondary).
+										NoWrap()
+								})
+						})
+					if btn.Clicked() {
+						a.toggleDevicesPopoverSource(true)
+					}
+					allDevBtn = btn
+				})
+		})
+
+	return allDevBtn
+}
+
+func (a *App) renderJoinedChannelRow(c *mygoui.Context, snap ViewSnapshot, ch model.Channel) {
+	p := zenPal(c)
+	active := ch.ChannelID == model.NormalizeChannelID(snap.ActiveChannelID)
+	name := ChannelDisplayName(ch, snap.Locale)
+	unread := snap.UnreadCounts[ch.ChannelID]
+
+	btn := mygoui.ButtonBase(c.Key("ch-row-" + ch.ChannelID))
+	bg := mygoui.RGBA(0, 0, 0, 0)
+	border := mygoui.RGBA(0, 0, 0, 0)
+	fg := p.InkSecondary
+	iconFg := p.InkMuted
+	weight := 500
+	if active {
+		bg = p.AccentSoft
+		border = p.AccentBorder
+		fg = p.Accent
+		iconFg = p.Accent
+		weight = 650
+		if btn.Hovered() {
+			bg = p.AccentSoftHover
+		}
+	} else {
+		if btn.Pressed() {
+			bg = p.ProgressTrack
+			fg = p.Ink
+			iconFg = p.InkSecondary
+		} else if btn.Hovered() {
+			bg = p.SurfaceHover
+			fg = p.Ink
+			iconFg = p.InkSecondary
+		}
+	}
+
+	btn.Height(34).
+		FillWidth().
+		Padding(0, 8).
+		Gap(6).
+		Radius(9).
+		Background(bg).
+		Border(1, border).
+		AlignItems(mygoui.Center).
+		Cursor(mygoui.CursorPointer).
+		Label(name).
+		Children(func() {
+			mygoui.Icon(c, iconHash).Size(13, 13).TextColor(iconFg)
+			mygoui.Text(c, name).
+				FontSize(12.5).
+				FontWeight(weight).
+				TextColor(fg).
+				Grow(1).
+				MinWidth(0).
+				SingleLine()
+
+			if unread > 0 && !active {
+				badgeText := strconv.Itoa(unread)
+				if unread > 99 {
+					badgeText = "99+"
+				}
+				mygoui.Row(c).
+					Padding(1, 6).
+					Radius(99).
+					Background(p.AccentSolid).
+					Shrink(0).
+					Children(func() {
+						mygoui.Text(c, badgeText).
+							FontSize(10).
+							FontWeight(700).
+							TextColor(p.SelfBubbleInk).
+							NoWrap()
+					})
+			} else {
+				mygoui.Text(c, strconv.Itoa(len(ch.Members))).
+					FontSize(10.5).
+					TextColor(p.InkMuted).
+					Shrink(0).
+					NoWrap()
+			}
+		})
+
+	if btn.Clicked() {
+		a.selectChannelAsync(ch.ChannelID)
+	}
+}
+
+func (a *App) renderOtherChannelRow(c *mygoui.Context, snap ViewSnapshot, ch model.Channel) {
+	p := zenPal(c)
+	t := tr(snap.Locale)
+	name := ChannelDisplayName(ch, snap.Locale)
+
+	mygoui.Row(c.Key("ch-other-" + ch.ChannelID)).
+		Height(32).
+		FillWidth().
+		Padding(0, 6, 0, 8).
+		Gap(5).
+		Radius(8).
+		AlignItems(mygoui.Center).
+		Children(func() {
+			mygoui.Icon(c, iconHash).Size(12, 12).TextColor(p.InkMuted)
+			mygoui.Text(c, name).
+				FontSize(12).
+				TextColor(p.InkSecondary).
+				Grow(1).
+				MinWidth(0).
+				SingleLine()
+
+			joinBtn := mygoui.ButtonBase(c.Key("btn-join-ch-" + ch.ChannelID))
+			jBg := p.Surface
+			jFg := p.Accent
+			if joinBtn.Pressed() {
+				jBg = p.AccentSoftPress
+			} else if joinBtn.Hovered() {
+				jBg = p.AccentSoft
+			}
+			joinBtn.Height(22).
+				Padding(0, 8).
+				Radius(99).
+				Background(jBg).
+				Border(1, p.AccentBorder).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Shrink(0).
+				Cursor(mygoui.CursorPointer).
+				Label(t.JoinChannelBtn).
+				Children(func() {
+					mygoui.Text(c, t.JoinChannelBtn).
+						FontSize(10.5).
+						FontWeight(600).
+						TextColor(jFg).
+						NoWrap()
+				})
+			if joinBtn.Clicked() {
+				chID := ch.ChannelID
+				selfID := snap.Identity.DeviceID
+				a.dispatchAsync(func() {
+					if err := a.state.AddChannelMember(context.Background(), chID, selfID); err == nil {
+						a.state.SetToast(t.ToastChannelJoined, false)
+					}
+				})
+			}
+		})
+}
+
+func (a *App) renderHeaderActions(c *mygoui.Context, snap ViewSnapshot, compact bool) (mygoui.Element, mygoui.Element, mygoui.Element) {
+	t := tr(snap.Locale)
+	p := zenPal(c)
+	activeCh := snap.ActiveChannel()
+	chDotColor, chSubColor, chPillBg, chPillBorder := channelStatusColors(p, snap)
+
+	totalMembers := len(activeCh.Members)
+	onlineMembers := snap.ChannelOnlineCount
+	if activeCh.HasMember(snap.Identity.DeviceID) {
+		onlineMembers++
+	}
+	if totalMembers < onlineMembers {
+		totalMembers = onlineMembers
+	}
+	membersPillLabel := fmt.Sprintf("%d/%d", onlineMembers, totalMembers)
+
+	gap := float32(6)
+	if compact {
+		gap = 4
+	}
+
+	var channelMembersBtn, devicesBtn mygoui.Element
+	headerActions := mygoui.Row(c).Gap(gap).AlignItems(mygoui.Center).Shrink(0).Children(func() {
+		// Channel Members Pill: online dot + users icon + online/total.
+		mBtn := mygoui.ButtonBase(c.Key("btn-channel-members"))
+		mBg := chPillBg
+		mBorder := chPillBorder
+		mFg := chSubColor
+		if a.channelMembersOpen {
+			mBg = p.AccentSoft
+			mBorder = p.AccentBorder
+			mFg = p.Accent
+		} else if mBtn.Pressed() {
+			mBorder = chSubColor.Alpha(0.5)
+		} else if mBtn.Hovered() {
+			mBorder = chSubColor.Alpha(0.38)
+		}
+		mPadX := float32(9)
+		if compact {
+			mPadX = 7
+		}
+		mBtn.Height(30).
+			Padding(0, mPadX).
+			Gap(4).
+			Radius(99).
+			Background(mBg).
+			Border(1, mBorder).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Shrink(0).
+			Cursor(mygoui.CursorPointer).
+			Label(t.ChannelMembersTitle).
+			Tooltip(t.ChannelMembersPillTip).
+			Children(func() {
+				mygoui.Box(c).Size(6, 6).Radius(99).Background(chDotColor).Shrink(0)
+				mygoui.Icon(c, iconUsers).Size(12, 12).TextColor(mFg)
+				mygoui.Text(c, membersPillLabel).FontSize(11.5).FontWeight(600).TextColor(mFg).NoWrap()
+			})
+		if mBtn.Clicked() {
+			a.toggleChannelMembersPopover()
+		}
+		channelMembersBtn = mBtn
+
 		searchActive := a.searchOpen || a.searchInput != ""
 		if zenCircleBtn(c, "btn-search", iconSearch, t.SearchMessages, searchActive).Clicked() {
 			a.devicesPopoverOpen = false
+			a.channelMembersOpen = false
 			a.searchOpen = !a.searchOpen
 			if a.searchOpen {
 				a.focusSearchPending = true
@@ -736,9 +1404,13 @@ func (a *App) renderHeaderActions(c *mygoui.Context, snap ViewSnapshot) (mygoui.
 			}
 		}
 
-		devicesBtn = zenCircleBtn(c, "btn-devices", iconSmartphone, t.PairedDevices, a.devicesPopoverOpen)
-		if devicesBtn.Clicked() {
-			a.toggleDevicesPopover()
+		// When sidebar is collapsed, keep Devices quick-access button in header;
+		// when sidebar is expanded, sidebar footer provides "All Devices".
+		if !a.sidebarExpanded {
+			devicesBtn = zenCircleBtn(c, "btn-devices", iconSmartphone, t.PairedDevices, a.devicesPopoverOpen)
+			if devicesBtn.Clicked() {
+				a.toggleDevicesPopover()
+			}
 		}
 
 		if zenCircleBtn(c, "btn-settings", iconSettings, t.SettingsAndDERP, a.settingsOpen).Clicked() {
@@ -755,57 +1427,116 @@ func (a *App) renderHeaderActions(c *mygoui.Context, snap ViewSnapshot) (mygoui.
 			a.pendingDownloadDir = nil
 			a.pendingDirMu.Unlock()
 			a.devicesPopoverOpen = false
+			a.channelMembersOpen = false
+			a.createChannelOpen = false
+			a.channelSettingsOpen = false
 			a.pairOpen = false
 			a.settingsOpen = true
 		}
 
-		if zenPairHeaderBtn(c, t.Pair, t.PairNewDevice, a.pairOpen).Clicked() {
+		if zenPairHeaderBtn(c, t.Pair, t.PairNewDevice, a.pairOpen && model.NormalizeChannelID(a.pairTargetChannelID) == model.DefaultChannelID).Clicked() {
 			a.openPairingFlow(0)
 		}
 	})
-	return devicesBtn, headerActions
+	return channelMembersBtn, devicesBtn, headerActions
 }
 
-func (a *App) renderHeader(c *mygoui.Context, snap ViewSnapshot) (mygoui.Element, mygoui.Element) {
+func (a *App) renderChannelTitleHeaderPart(c *mygoui.Context, snap ViewSnapshot, showBrand bool) {
 	p := zenPal(c)
+	t := tr(snap.Locale)
+	activeCh := snap.ActiveChannel()
+	chName := ChannelDisplayName(activeCh, snap.Locale)
+
+	mygoui.Row(c).Gap(5).AlignItems(mygoui.Center).MinWidth(0).Children(func() {
+		if showBrand {
+			mygoui.Text(c, "TailChat").FontSize(14).Bold().TextColor(p.Ink).NoWrap()
+			mygoui.Text(c, "·").FontSize(13).TextColor(p.InkMuted).NoWrap()
+		}
+		mygoui.Icon(c, iconHash).Size(13, 13).TextColor(p.Accent)
+		mygoui.Text(c, chName).
+			FontSize(14).
+			Bold().
+			TextColor(p.Ink).
+			Shrink(1).
+			MinWidth(0).
+			SingleLine()
+
+		editBtn := mygoui.ButtonBase(c.Key("btn-channel-settings"))
+		editBg := mygoui.RGBA(0, 0, 0, 0)
+		editFg := p.InkMuted
+		if a.channelSettingsOpen {
+			editBg = p.AccentSoft
+			editFg = p.Accent
+		} else if editBtn.Pressed() {
+			editBg = p.ProgressTrack
+			editFg = p.Ink
+		} else if editBtn.Hovered() {
+			editBg = p.SurfaceHover
+			editFg = p.InkSecondary
+		}
+		editBtn.Size(22, 22).
+			Radius(6).
+			Background(editBg).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Shrink(0).
+			Cursor(mygoui.CursorPointer).
+			Label(t.ChannelSettingsTip).
+			Tooltip(t.ChannelSettingsTip).
+			Children(func() {
+				mygoui.Icon(c, iconPencil).Size(12, 12).TextColor(editFg)
+			})
+		if editBtn.Clicked() {
+			a.openChannelSettingsModal(activeCh)
+		}
+	})
+}
+
+func (a *App) renderHeader(c *mygoui.Context, snap ViewSnapshot, winW float32) (mygoui.Element, mygoui.Element, mygoui.Element) {
+	p := zenPal(c)
+	t := tr(snap.Locale)
 	bar := c.TitleBar()
 	wb := a.customWindowButtons()
-	dotColor, subColor, pillBg, pillBorder := headerStatusColors(p, snap)
+	dotColor, subColor, _, _ := channelStatusColors(p, snap)
 
-	if a.isSplitTitleBar() {
-		return a.renderSplitHeader(c, snap, bar, wb, dotColor, subColor, pillBg, pillBorder)
+	leftPad := float32(12)
+	if !a.sidebarExpanded {
+		leftBase := float32(16)
+		if len(wb.Start) > 0 {
+			leftBase = 12
+		}
+		leftPad = max(bar.Left+10, leftBase)
 	}
-
-	leftBase := float32(18)
-	if len(wb.Start) > 0 {
-		leftBase = 14
-	}
-	leftPad := max(bar.Left+10, leftBase)
 	rightPad := max(bar.Right+10, 14)
 	headerHeight := max(bar.Height, 60)
 
-	var devicesBtn, headerActions mygoui.Element
+	var channelMembersBtn, devicesBtn, headerActions mygoui.Element
 
 	mygoui.Row(c).
 		Height(headerHeight).
+		FillWidth().
 		Padding(0, rightPad, 0, leftPad).
-		Gap(10).
+		Gap(8).
 		AlignItems(mygoui.Center).
 		Background(p.Surface).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(p.Border).
 		DragWindow().
 		Children(func() {
-			if len(wb.Start) > 0 {
+			if !a.sidebarExpanded && len(wb.Start) > 0 {
 				a.renderWindowButtons(c, snap.Locale, wb.Start, "start", false)
 			}
 
-			// Title & live connectivity status stack.
+			if zenCircleBtn(c, "btn-toggle-sidebar", iconSidebar, t.ToggleSidebar, a.sidebarExpanded).Clicked() {
+				a.toggleSidebar(winW)
+			}
+
+			// Channel title & live channel connectivity stack.
 			mygoui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-				mygoui.Text(c, "TailChat").FontSize(15).Bold().TextColor(p.Ink).NoWrap()
+				a.renderChannelTitleHeaderPart(c, snap, !a.sidebarExpanded)
 				mygoui.Row(c).Gap(5).AlignItems(mygoui.Center).Children(func() {
 					mygoui.Box(c).Size(6, 6).Radius(99).Background(dotColor)
-					mygoui.Text(c, snap.ConnectivityTxt).
+					mygoui.Text(c, snap.ChannelConnectivityTxt).
 						FontSize(11).
 						FontWeight(550).
 						TextColor(subColor).
@@ -815,8 +1546,8 @@ func (a *App) renderHeader(c *mygoui.Context, snap ViewSnapshot) (mygoui.Element
 				})
 			})
 
-			// Right action bar: Search, Devices, Settings, and dedicated Pair CTA pill.
-			devicesBtn, headerActions = a.renderHeaderActions(c, snap)
+			// Right action bar: Channel Members, Search, (Devices when collapsed), Settings, Pair.
+			channelMembersBtn, devicesBtn, headerActions = a.renderHeaderActions(c, snap, winW < 500)
 
 			if len(wb.End) > 0 {
 				mygoui.Row(c).Gap(6).AlignItems(mygoui.Center).Children(func() {
@@ -826,21 +1557,13 @@ func (a *App) renderHeader(c *mygoui.Context, snap ViewSnapshot) (mygoui.Element
 			}
 		})
 
-	return devicesBtn, headerActions
+	return channelMembersBtn, devicesBtn, headerActions
 }
 
-// renderSplitHeader renders the Windows/Linux two-tier header (Plan A):
-// Row 1 is a dedicated 32px draggable window titlebar with brand + OS/custom window controls;
-// Row 2 is a full-width 48px application toolbar with clickable connectivity pill + action buttons.
-func (a *App) renderSplitHeader(
-	c *mygoui.Context,
-	snap ViewSnapshot,
-	bar mygoui.TitleBar,
-	wb mygo.WindowButtons,
-	dotColor, subColor, pillBg, pillBorder mygoui.Color,
-) (mygoui.Element, mygoui.Element) {
-	t := tr(snap.Locale)
+func (a *App) renderSplitTitleBarRow(c *mygoui.Context, snap ViewSnapshot) {
 	p := zenPal(c)
+	bar := c.TitleBar()
+	wb := a.customWindowButtons()
 
 	titleHeight := max(bar.Height, 32)
 	leftBase := float32(14)
@@ -850,110 +1573,126 @@ func (a *App) renderSplitHeader(
 	leftPad := max(bar.Left+10, leftBase)
 	rightPad := max(bar.Right+8, 10)
 
-	var devicesBtn, headerActions mygoui.Element
+	mygoui.Row(c.Key("window-titlebar")).
+		Height(titleHeight).
+		FillWidth().
+		Padding(0, rightPad, 0, leftPad).
+		Gap(8).
+		AlignItems(mygoui.Center).
+		Background(p.TitleBarBg).
+		BorderWidth(0, 0, 1, 0).
+		BorderColor(p.Border).
+		DragWindow().
+		Children(func() {
+			if len(wb.Start) > 0 {
+				a.renderWindowButtons(c, snap.Locale, wb.Start, "start", true)
+			}
 
-	mygoui.Column(c).FillWidth().Children(func() {
-		// Row 1: Dedicated 32px draggable window titlebar.
-		mygoui.Row(c.Key("window-titlebar")).
-			Height(titleHeight).
-			FillWidth().
-			Padding(0, rightPad, 0, leftPad).
-			Gap(8).
-			AlignItems(mygoui.Center).
-			Background(p.TitleBarBg).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(p.Border).
-			DragWindow().
-			Children(func() {
-				if len(wb.Start) > 0 {
-					a.renderWindowButtons(c, snap.Locale, wb.Start, "start", true)
-				}
-
-				mygoui.Row(c).Gap(7).AlignItems(mygoui.Center).Shrink(0).Children(func() {
-					if iconSrc := a.appIcon(); iconSrc != nil {
-						mygoui.Row(c).
-							Size(16, 16).
-							Radius(4).
-							Clip().
-							Shrink(0).
-							Children(func() {
-								mygoui.Image(c, iconSrc).Size(16, 16).Fit(mygoui.Cover)
-							})
-					}
-					mygoui.Text(c, "TailChat").
-						FontSize(12).
-						FontWeight(600).
-						TextColor(p.InkSecondary).
-						NoWrap()
-				})
-
-				mygoui.Spacer(c)
-
-				if len(wb.End) > 0 {
-					a.renderWindowButtons(c, snap.Locale, wb.End, "end", true)
-				}
-			})
-
-		// Row 2: Full-width 48px application toolbar (status pill + Search/Devices/Settings/Pair).
-		mygoui.Row(c.Key("app-toolbar")).
-			Height(48).
-			FillWidth().
-			Padding(0, 14, 0, 14).
-			Gap(10).
-			AlignItems(mygoui.Center).
-			Background(p.Surface).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(p.Border).
-			Children(func() {
-				mygoui.Row(c).Grow(1).MinWidth(0).AlignItems(mygoui.Center).Children(func() {
-					statusBtn := mygoui.ButtonBase(c.Key("btn-status-pill"))
-					bg := pillBg
-					border := pillBorder
-					if statusBtn.Pressed() || a.devicesPopoverOpen {
-						border = subColor.Alpha(0.45)
-					} else if statusBtn.Hovered() {
-						border = subColor.Alpha(0.38)
-					}
-					statusBtn.
-						Padding(4, 10).
-						Radius(99).
-						Gap(6).
-						Background(bg).
-						Border(1, border).
-						AlignItems(mygoui.Center).
-						MaxWidthPercent(100).
-						MinWidth(0).
-						Cursor(mygoui.CursorPointer).
-						Label(snap.ConnectivityTxt).
-						Tooltip(t.PairedDevices).
+			mygoui.Row(c).Gap(7).AlignItems(mygoui.Center).Shrink(0).Children(func() {
+				if iconSrc := a.appIcon(); iconSrc != nil {
+					mygoui.Row(c).
+						Size(16, 16).
+						Radius(4).
+						Clip().
+						Shrink(0).
 						Children(func() {
-							mygoui.Box(c).Size(6, 6).Radius(99).Shrink(0).Background(dotColor)
-							mygoui.Text(c, snap.ConnectivityTxt).
-								FontSize(12).
-								FontWeight(550).
-								TextColor(subColor).
-								MinWidth(0).
-								SingleLine()
+							mygoui.Image(c, iconSrc).Size(16, 16).Fit(mygoui.Cover)
 						})
-					if statusBtn.Pressed() && a.devicesPopoverOpen {
-						a.suppressStatusPillClick = true
-					}
-					if statusBtn.Clicked() {
-						if a.suppressStatusPillClick {
-							a.suppressStatusPillClick = false
-						} else {
-							a.toggleDevicesPopover()
-						}
-					} else if !statusBtn.Pressed() {
-						a.suppressStatusPillClick = false
-					}
-				})
-
-				devicesBtn, headerActions = a.renderHeaderActions(c, snap)
+				}
+				mygoui.Text(c, "TailChat").
+					FontSize(12).
+					FontWeight(600).
+					TextColor(p.InkSecondary).
+					NoWrap()
 			})
-	})
 
-	return devicesBtn, headerActions
+			mygoui.Spacer(c)
+
+			if len(wb.End) > 0 {
+				a.renderWindowButtons(c, snap.Locale, wb.End, "end", true)
+			}
+		})
+}
+
+func (a *App) renderSplitAppToolbar(c *mygoui.Context, snap ViewSnapshot, winW float32) (mygoui.Element, mygoui.Element, mygoui.Element) {
+	p := zenPal(c)
+	t := tr(snap.Locale)
+	dotColor, subColor, pillBg, pillBorder := channelStatusColors(p, snap)
+
+	padX := float32(14)
+	rowGap := float32(8)
+	compact := winW < 480
+	if compact {
+		padX = 10
+		rowGap = 6
+	}
+
+	var channelMembersBtn, devicesBtn, headerActions mygoui.Element
+
+	mygoui.Row(c.Key("app-toolbar")).
+		Height(48).
+		FillWidth().
+		Padding(0, padX, 0, padX).
+		Gap(rowGap).
+		AlignItems(mygoui.Center).
+		Background(p.Surface).
+		BorderWidth(0, 0, 1, 0).
+		BorderColor(p.Border).
+		Children(func() {
+			if zenCircleBtn(c, "btn-toggle-sidebar", iconSidebar, t.ToggleSidebar, a.sidebarExpanded).Clicked() {
+				a.toggleSidebar(winW)
+			}
+
+			mygoui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
+				a.renderChannelTitleHeaderPart(c, snap, false)
+
+				statusBtn := mygoui.ButtonBase(c.Key("btn-status-pill"))
+				bg := pillBg
+				border := pillBorder
+				if statusBtn.Pressed() || a.devicesPopoverOpen {
+					border = subColor.Alpha(0.45)
+				} else if statusBtn.Hovered() {
+					border = subColor.Alpha(0.38)
+				}
+				statusBtn.
+					Padding(1.5, 7).
+					Radius(99).
+					Gap(5).
+					Background(bg).
+					Border(1, border).
+					AlignItems(mygoui.Center).
+					MaxWidthPercent(100).
+					MinWidth(0).
+					Cursor(mygoui.CursorPointer).
+					Label(snap.ChannelConnectivityTxt).
+					Tooltip(t.PairedDevices).
+					Children(func() {
+						mygoui.Box(c).Size(5, 5).Radius(99).Shrink(0).Background(dotColor)
+						mygoui.Text(c, snap.ChannelConnectivityTxt).
+							FontSize(10.5).
+							FontWeight(550).
+							TextColor(subColor).
+							MinWidth(0).
+							SingleLine()
+					})
+				if statusBtn.Pressed() && a.devicesPopoverOpen {
+					a.suppressStatusPillClick = true
+				}
+				if statusBtn.Clicked() {
+					if a.suppressStatusPillClick {
+						a.suppressStatusPillClick = false
+					} else {
+						a.toggleDevicesPopover()
+					}
+				} else if !statusBtn.Pressed() {
+					a.suppressStatusPillClick = false
+				}
+			})
+
+			channelMembersBtn, devicesBtn, headerActions = a.renderHeaderActions(c, snap, compact)
+		})
+
+	return channelMembersBtn, devicesBtn, headerActions
 }
 
 func (a *App) renderWindowButtons(c *mygoui.Context, loc Locale, buttons []string, side string, compact bool) {
@@ -1135,7 +1874,7 @@ func (a *App) renderTimeline(c *mygoui.Context, snap ViewSnapshot) {
 			}
 
 			if visibleCount == 0 {
-				a.renderEmptyState(c, snap.Locale, snap.SearchQuery)
+				a.renderEmptyState(c, snap)
 				return
 			}
 
@@ -1165,16 +1904,21 @@ func (a *App) renderTimeline(c *mygoui.Context, snap ViewSnapshot) {
 	})
 }
 
-func (a *App) renderEmptyState(c *mygoui.Context, loc Locale, searchQuery string) {
-	t := tr(loc)
+func (a *App) renderEmptyState(c *mygoui.Context, snap ViewSnapshot) {
+	t := tr(snap.Locale)
 	p := zenPal(c)
+	activeCh := snap.ActiveChannel()
 	title := t.EmptyTitle
 	subtitle := t.EmptySubtitle
 	icon := iconLaptop
-	if searchQuery != "" {
-		title = fmt.Sprintf(t.SearchEmptyTitleF, searchQuery)
+	if snap.SearchQuery != "" {
+		title = fmt.Sprintf(t.SearchEmptyTitleF, snap.SearchQuery)
 		subtitle = t.SearchEmptySub
 		icon = iconSearch
+	} else if !activeCh.IsDefault && activeCh.ChannelID != model.DefaultChannelID {
+		title = fmt.Sprintf(t.ChannelEmptyTitleF, ChannelDisplayName(activeCh, snap.Locale))
+		subtitle = t.ChannelEmptySubtitle
+		icon = iconHash
 	}
 
 	mygoui.Column(c).
@@ -1210,7 +1954,11 @@ func (a *App) renderMessageBubble(c *mygoui.Context, snap ViewSnapshot, msg mode
 	ts := FormatTimestamp(msg.CreatedAt)
 
 	winW, _ := c.Size()
-	maxBubbleW := (winW - 32) * 0.84
+	paneW := winW
+	if !a.isMobileMode() && a.sidebarExpanded && paneW > 240 {
+		paneW -= 200
+	}
+	maxBubbleW := (paneW - 32) * 0.84
 	if maxBubbleW < 180 {
 		maxBubbleW = 180
 	}

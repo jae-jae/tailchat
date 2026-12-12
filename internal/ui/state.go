@@ -17,57 +17,95 @@ import (
 
 // ViewSnapshot is an immutable point-in-time copy of UI state for lock-free rendering.
 type ViewSnapshot struct {
-	Identity         model.LocalIdentity
-	Config           model.AppConfig
-	Locale           Locale
-	Messages         []model.Message
-	SearchQuery      string
-	SearchResults    []model.Message
-	Devices          []model.Device
-	LocalDirectAddrs []string
-	Peers            map[string]model.PeerConnStatus
-	Transfers        map[string]model.TransferTask
-	Update           updater.Status
-	AIStatus         aiapi.Status
-	AIAvailable      bool
-	AICLIPath        string
-	AIDataDir        string
-	ToastText        string
-	ToastIsErr       bool
-	ToastExpiresAt   time.Time
-	OnlineCount      int
-	HasCustomDirect  bool
-	HasLANDirect     bool
-	HasP2PDirect     bool
-	HasDirect        bool
-	HasDERP          bool
-	ConnectivityTxt  string
+	Identity               model.LocalIdentity
+	Config                 model.AppConfig
+	Locale                 Locale
+	Channels               []model.Channel
+	JoinedChannels         []model.Channel
+	OtherChannels          []model.Channel
+	ActiveChannelID        string
+	UnreadCounts           map[string]int
+	Messages               []model.Message
+	SearchQuery            string
+	SearchResults          []model.Message
+	Devices                []model.Device
+	LocalDirectAddrs       []string
+	Peers                  map[string]model.PeerConnStatus
+	Transfers              map[string]model.TransferTask
+	Update                 updater.Status
+	AIStatus               aiapi.Status
+	AIAvailable            bool
+	AICLIPath              string
+	AIDataDir              string
+	ToastText              string
+	ToastIsErr             bool
+	ToastExpiresAt         time.Time
+	OnlineCount            int
+	HasCustomDirect        bool
+	HasLANDirect           bool
+	HasP2PDirect           bool
+	HasDirect              bool
+	HasDERP                bool
+	ConnectivityTxt        string
+	ChannelOnlineCount     int
+	ChannelHasCustomDirect bool
+	ChannelHasLANDirect    bool
+	ChannelHasP2PDirect    bool
+	ChannelHasDirect       bool
+	ChannelHasDERP         bool
+	ChannelConnectivityTxt string
+}
+
+// ActiveChannel returns the currently active channel metadata or a default fallback.
+func (v ViewSnapshot) ActiveChannel() model.Channel {
+	id := model.NormalizeChannelID(v.ActiveChannelID)
+	for _, ch := range v.Channels {
+		if ch.ChannelID == id {
+			return ch
+		}
+	}
+	return model.Channel{
+		ChannelID: id,
+		IsDefault: id == model.DefaultChannelID,
+	}
+}
+
+// ChannelDisplayName returns the user-facing display name for a channel.
+func ChannelDisplayName(ch model.Channel, loc Locale) string {
+	if (ch.IsDefault || ch.ChannelID == model.DefaultChannelID) && strings.TrimSpace(ch.Name) == "" {
+		return tr(loc).DefaultChannelName
+	}
+	return ch.Name
 }
 
 // State is the thread-safe UI view-model backed by model.AppAPI.
 type State struct {
 	api model.AppAPI
 
-	mu               sync.RWMutex
-	identity         model.LocalIdentity
-	config           model.AppConfig
-	messages         []model.Message
-	searchQuery      string
-	searchSeq        uint64
-	searchResults    []model.Message
-	devices          []model.Device
-	localDirectAddrs []string
-	peers            map[string]model.PeerConnStatus
-	transfers        map[string]model.TransferTask
-	updater          *updater.Manager
-	aiCtrl           AIController
-	aiStatus         aiapi.Status
-	toastText        string
-	toastIsErr       bool
-	toastExpiresAt   time.Time
-	onInvalidate     func()
-	onRemoteMessage  func(model.Message)
-	onConfigChanged  func(model.AppConfig)
+	mu                     sync.RWMutex
+	identity               model.LocalIdentity
+	config                 model.AppConfig
+	channels               []model.Channel
+	activeChannelID        string
+	unreadCounts           map[string]int
+	messages               []model.Message
+	searchQuery            string
+	searchSeq              uint64
+	searchResults          []model.Message
+	devices                []model.Device
+	localDirectAddrs       []string
+	peers                  map[string]model.PeerConnStatus
+	transfers              map[string]model.TransferTask
+	updater                *updater.Manager
+	aiCtrl                 AIController
+	aiStatus               aiapi.Status
+	toastText              string
+	toastIsErr             bool
+	toastExpiresAt         time.Time
+	onInvalidate           func()
+	onRemoteMessage        func(model.Message)
+	onConfigChanged        func(model.AppConfig)
+	onActiveChannelChanged func(string)
 
 	subMu      sync.Mutex
 	unsub      func()
@@ -79,10 +117,12 @@ type State struct {
 // NewState creates a new UI view-model backed by api.
 func NewState(api model.AppAPI) *State {
 	s := &State{
-		api:       api,
-		config:    model.AppConfig{Language: model.LanguageAuto, Theme: model.ThemeAuto, MinimizeToTray: true},
-		peers:     make(map[string]model.PeerConnStatus),
-		transfers: make(map[string]model.TransferTask),
+		api:             api,
+		config:          model.AppConfig{Language: model.LanguageAuto, Theme: model.ThemeAuto, MinimizeToTray: true},
+		activeChannelID: model.DefaultChannelID,
+		unreadCounts:    make(map[string]int),
+		peers:           make(map[string]model.PeerConnStatus),
+		transfers:       make(map[string]model.TransferTask),
 	}
 	s.updater = updater.NewManager(updater.Options{
 		InstallAPK: mobilebridge.InstallAPK,
@@ -114,6 +154,44 @@ func (s *State) SetOnConfigChanged(fn func(model.AppConfig)) {
 	s.mu.Lock()
 	s.onConfigChanged = fn
 	s.mu.Unlock()
+}
+
+// SetOnActiveChannelChanged registers a callback fired whenever the active channel switches.
+func (s *State) SetOnActiveChannelChanged(fn func(string)) {
+	s.mu.Lock()
+	s.onActiveChannelChanged = fn
+	s.mu.Unlock()
+}
+
+// ActiveChannelID returns the currently selected normalized channel ID.
+func (s *State) ActiveChannelID() string {
+	s.mu.RLock()
+	id := model.NormalizeChannelID(s.activeChannelID)
+	s.mu.RUnlock()
+	return id
+}
+
+// ChannelDisplayNameForID resolves the localized display name for channelID.
+func (s *State) ChannelDisplayNameForID(channelID string) string {
+	id := model.NormalizeChannelID(channelID)
+	s.mu.RLock()
+	loc := resolvedAppLocale(s.config.Language)
+	var found *model.Channel
+	for i := range s.channels {
+		if s.channels[i].ChannelID == id {
+			ch := s.channels[i]
+			found = &ch
+			break
+		}
+	}
+	s.mu.RUnlock()
+	if found != nil {
+		return ChannelDisplayName(*found, loc)
+	}
+	if id == model.DefaultChannelID {
+		return tr(loc).DefaultChannelName
+	}
+	return id
 }
 
 // SetAIController attaches the desktop-only AI integration controller to state.
@@ -224,22 +302,26 @@ func (s *State) fetchLocalDirectAddrs() []string {
 	return nil
 }
 
-// RefreshAll reloads identity, config, messages, devices, peers, and transfers from AppAPI.
+// RefreshAll reloads identity, config, channels, messages, devices, peers, and transfers from AppAPI.
 func (s *State) RefreshAll() {
 	id := s.api.Identity()
 	cfg := s.api.Config()
-	msgs, _ := s.api.ListMessages(200, "")
+	chs, chErr := s.api.ListChannels()
 	devs, _ := s.api.ListDevices(false)
 	localDirect := s.fetchLocalDirectAddrs()
 	peers := s.api.PeerStatuses()
 	transfers, _ := s.api.ListTransfers()
 
-	sortMessagesAsc(msgs)
-
 	s.mu.Lock()
 	s.identity = id
 	s.config = cfg.Clone()
-	s.messages = msgs
+	if chErr == nil {
+		s.channels = sortChannels(chs)
+	}
+	switched, activeID := s.reconcileActiveChannelLocked()
+	if switched && s.unreadCounts != nil {
+		delete(s.unreadCounts, activeID)
+	}
 	s.devices = devs
 	s.localDirectAddrs = localDirect
 	s.peers = make(map[string]model.PeerConnStatus, len(peers))
@@ -251,10 +333,85 @@ func (s *State) RefreshAll() {
 		s.transfers[t.BlobHash] = t
 	}
 	q := s.searchQuery
+	cb := s.onActiveChannelChanged
 	s.mu.Unlock()
 
+	msgs, _ := s.api.ListChannelMessages(activeID, 200, "")
+	sortMessagesAsc(msgs)
+	s.mu.Lock()
+	if model.NormalizeChannelID(s.activeChannelID) == activeID {
+		s.messages = msgs
+	}
+	s.mu.Unlock()
+
+	if switched && cb != nil {
+		cb(activeID)
+	}
 	if q != "" {
 		s.refreshSearchLocked(q)
+	}
+	s.notifyInvalidate()
+}
+
+// SelectChannel switches the active channel, clears its unread count, and reloads messages.
+func (s *State) SelectChannel(channelID string) {
+	target := model.NormalizeChannelID(channelID)
+	s.mu.Lock()
+	s.activeChannelID = target
+	if s.unreadCounts != nil {
+		delete(s.unreadCounts, target)
+	}
+	q := s.searchQuery
+	cb := s.onActiveChannelChanged
+	s.mu.Unlock()
+
+	if msgs, err := s.api.ListChannelMessages(target, 200, ""); err == nil {
+		sortMessagesAsc(msgs)
+		s.mu.Lock()
+		if model.NormalizeChannelID(s.activeChannelID) == target {
+			s.messages = msgs
+		}
+		s.mu.Unlock()
+	}
+	if q != "" {
+		s.refreshSearchLocked(q)
+	}
+	if cb != nil {
+		cb(target)
+	}
+	s.notifyInvalidate()
+}
+
+func (s *State) reloadChannelsAndReconcile() {
+	chs, err := s.api.ListChannels()
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	s.channels = sortChannels(chs)
+	switched, newID := s.reconcileActiveChannelLocked()
+	if switched && s.unreadCounts != nil {
+		delete(s.unreadCounts, newID)
+	}
+	activeSearch := s.searchQuery
+	cb := s.onActiveChannelChanged
+	s.mu.Unlock()
+
+	if switched {
+		if msgs, msgErr := s.api.ListChannelMessages(newID, 200, ""); msgErr == nil {
+			sortMessagesAsc(msgs)
+			s.mu.Lock()
+			if model.NormalizeChannelID(s.activeChannelID) == newID {
+				s.messages = msgs
+			}
+			s.mu.Unlock()
+		}
+		if activeSearch != "" {
+			s.refreshSearchLocked(activeSearch)
+		}
+		if cb != nil {
+			cb(newID)
+		}
 	}
 	s.notifyInvalidate()
 }
@@ -264,18 +421,29 @@ func (s *State) handleEvent(ev model.AppEvent) {
 	case model.EventMessageAdded:
 		if ev.Message != nil {
 			msg := *ev.Message
+			msgChID := model.NormalizeChannelID(msg.ChannelID)
 			var remoteCb func(model.Message)
 			var isRemote bool
 			var activeSearch string
+			var inActive bool
 
 			s.mu.Lock()
-			s.upsertMessageLocked(msg)
+			activeID := model.NormalizeChannelID(s.activeChannelID)
+			inActive = msgChID == activeID
 			isRemote = s.identity.DeviceID != "" && msg.AuthorDeviceID != s.identity.DeviceID && msg.Kind != model.MessageKindTombstone
+			if inActive {
+				s.upsertMessageLocked(msg)
+			} else if isRemote {
+				if s.unreadCounts == nil {
+					s.unreadCounts = make(map[string]int)
+				}
+				s.unreadCounts[msgChID]++
+			}
 			remoteCb = s.onRemoteMessage
 			activeSearch = s.searchQuery
 			s.mu.Unlock()
 
-			if activeSearch != "" {
+			if inActive && activeSearch != "" {
 				s.refreshSearchLocked(activeSearch)
 			}
 			if isRemote && remoteCb != nil {
@@ -302,12 +470,15 @@ func (s *State) handleEvent(ev model.AppEvent) {
 			s.mu.Lock()
 			s.transfers[t.BlobHash] = t
 			activeSearch := s.searchQuery
+			activeID := model.NormalizeChannelID(s.activeChannelID)
 			s.mu.Unlock()
 			if t.State == model.TransferDone {
-				if msgs, err := s.api.ListMessages(200, ""); err == nil {
+				if msgs, err := s.api.ListChannelMessages(activeID, 200, ""); err == nil {
 					sortMessagesAsc(msgs)
 					s.mu.Lock()
-					s.messages = msgs
+					if model.NormalizeChannelID(s.activeChannelID) == activeID {
+						s.messages = msgs
+					}
 					s.mu.Unlock()
 				}
 				if activeSearch != "" {
@@ -315,6 +486,9 @@ func (s *State) handleEvent(ev model.AppEvent) {
 				}
 			}
 		}
+	case model.EventChannelsUpdated:
+		s.reloadChannelsAndReconcile()
+		return
 	case model.EventDevicesUpdated:
 		devs, _ := s.api.ListDevices(false)
 		localDirect := s.fetchLocalDirectAddrs()
@@ -474,6 +648,55 @@ func (s *State) Snapshot() ViewSnapshot {
 	loc := resolvedAppLocale(s.config.Language)
 	connTxt := formatConnectivityLabel(loc, onlineCount, hasCustomDirect, hasLANDirect, hasP2PDirect, hasDERP)
 
+	activeID := model.NormalizeChannelID(s.activeChannelID)
+	channels := make([]model.Channel, len(s.channels))
+	var activeCh *model.Channel
+	for i, ch := range s.channels {
+		cCopy := ch.Clone()
+		channels[i] = cCopy
+		if cCopy.ChannelID == activeID {
+			chVal := cCopy
+			activeCh = &chVal
+		}
+	}
+	joinedChannels, otherChannels := splitChannels(channels, s.identity.DeviceID)
+	unreadCounts := make(map[string]int, len(s.unreadCounts))
+	for k, v := range s.unreadCounts {
+		if v > 0 {
+			unreadCounts[k] = v
+		}
+	}
+
+	chOnlineCount := 0
+	chHasCustomDirect := false
+	chHasLANDirect := false
+	chHasP2PDirect := false
+	chHasDERP := false
+	if activeCh != nil {
+		for _, memberID := range activeCh.Members {
+			if memberID == "" || memberID == s.identity.DeviceID {
+				continue
+			}
+			p, ok := s.peers[memberID]
+			if !ok || !p.Connected {
+				continue
+			}
+			chOnlineCount++
+			switch p.PathKind {
+			case model.ConnPathCustomDirect:
+				chHasCustomDirect = true
+			case model.ConnPathLAN:
+				chHasLANDirect = true
+			case model.ConnPathDirect:
+				chHasP2PDirect = true
+			case model.ConnPathDERP:
+				chHasDERP = true
+			}
+		}
+	}
+	chHasDirect := chHasCustomDirect || chHasLANDirect || chHasP2PDirect
+	chConnTxt := formatConnectivityLabel(loc, chOnlineCount, chHasCustomDirect, chHasLANDirect, chHasP2PDirect, chHasDERP)
+
 	toastTxt := s.toastText
 	toastErr := s.toastIsErr
 	if toastTxt != "" && !s.toastExpiresAt.IsZero() && time.Now().After(s.toastExpiresAt) {
@@ -495,31 +718,43 @@ func (s *State) Snapshot() ViewSnapshot {
 	}
 
 	return ViewSnapshot{
-		Identity:         s.identity,
-		Config:           s.config.Clone(),
-		Locale:           loc,
-		Messages:         msgs,
-		SearchQuery:      s.searchQuery,
-		SearchResults:    searchRes,
-		Devices:          devs,
-		LocalDirectAddrs: localDirect,
-		Peers:            peers,
-		Transfers:        transfers,
-		Update:           updateSt,
-		AIStatus:         aiSt,
-		AIAvailable:      aiAvail,
-		AICLIPath:        aiCLI,
-		AIDataDir:        aiDataDir,
-		ToastText:        toastTxt,
-		ToastIsErr:       toastErr,
-		ToastExpiresAt:   s.toastExpiresAt,
-		OnlineCount:      onlineCount,
-		HasCustomDirect:  hasCustomDirect,
-		HasLANDirect:     hasLANDirect,
-		HasP2PDirect:     hasP2PDirect,
-		HasDirect:        hasDirect,
-		HasDERP:          hasDERP,
-		ConnectivityTxt:  connTxt,
+		Identity:               s.identity,
+		Config:                 s.config.Clone(),
+		Locale:                 loc,
+		Channels:               channels,
+		JoinedChannels:         joinedChannels,
+		OtherChannels:          otherChannels,
+		ActiveChannelID:        activeID,
+		UnreadCounts:           unreadCounts,
+		Messages:               msgs,
+		SearchQuery:            s.searchQuery,
+		SearchResults:          searchRes,
+		Devices:                devs,
+		LocalDirectAddrs:       localDirect,
+		Peers:                  peers,
+		Transfers:              transfers,
+		Update:                 updateSt,
+		AIStatus:               aiSt,
+		AIAvailable:            aiAvail,
+		AICLIPath:              aiCLI,
+		AIDataDir:              aiDataDir,
+		ToastText:              toastTxt,
+		ToastIsErr:             toastErr,
+		ToastExpiresAt:         s.toastExpiresAt,
+		OnlineCount:            onlineCount,
+		HasCustomDirect:        hasCustomDirect,
+		HasLANDirect:           hasLANDirect,
+		HasP2PDirect:           hasP2PDirect,
+		HasDirect:              hasDirect,
+		HasDERP:                hasDERP,
+		ConnectivityTxt:        connTxt,
+		ChannelOnlineCount:     chOnlineCount,
+		ChannelHasCustomDirect: chHasCustomDirect,
+		ChannelHasLANDirect:    chHasLANDirect,
+		ChannelHasP2PDirect:    chHasP2PDirect,
+		ChannelHasDirect:       chHasDirect,
+		ChannelHasDERP:         chHasDERP,
+		ChannelConnectivityTxt: chConnTxt,
 	}
 }
 
@@ -645,14 +880,15 @@ func (s *State) BeginSearchQuery(query string) (trimmed string, seq uint64, need
 
 // RunSearchQuery executes an FTS5 search off the UI thread and applies the result only if seq is still current.
 func (s *State) RunSearchQuery(query string, seq uint64) {
-	res, err := s.api.SearchMessages(query, 200)
+	chID := s.ActiveChannelID()
+	res, err := s.api.SearchChannelMessages(chID, query, 200)
 	if err != nil {
 		return
 	}
 	sortMessagesAsc(res)
 	applied := false
 	s.mu.Lock()
-	if s.searchSeq == seq && s.searchQuery == query {
+	if s.searchSeq == seq && s.searchQuery == query && model.NormalizeChannelID(s.activeChannelID) == chID {
 		s.searchResults = res
 		applied = true
 	}
@@ -663,31 +899,33 @@ func (s *State) RunSearchQuery(query string, seq uint64) {
 }
 
 func (s *State) refreshSearchLocked(query string) {
-	res, err := s.api.SearchMessages(query, 200)
+	chID := s.ActiveChannelID()
+	res, err := s.api.SearchChannelMessages(chID, query, 200)
 	if err != nil {
 		return
 	}
 	sortMessagesAsc(res)
 	s.mu.Lock()
-	if s.searchQuery == query {
+	if s.searchQuery == query && model.NormalizeChannelID(s.activeChannelID) == chID {
 		s.searchResults = res
 	}
 	s.mu.Unlock()
 }
 
-// SendText sends a text message via AppAPI and updates local state immediately.
+// SendText sends a text message in the active channel via AppAPI and updates local state immediately.
 func (s *State) SendText(ctx context.Context, text string) error {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return nil
 	}
-	msg, err := s.api.SendText(ctx, trimmed)
+	chID := s.ActiveChannelID()
+	msg, err := s.api.SendTextInChannel(ctx, chID, trimmed)
 	if err != nil {
 		log.Printf("ui: SendText failed: %v", err)
 		s.SetToast(tr(s.Locale()).ToastSendFailPref+err.Error(), true)
 		return err
 	}
-	if msg != nil {
+	if msg != nil && model.NormalizeChannelID(msg.ChannelID) == s.ActiveChannelID() {
 		s.mu.Lock()
 		s.upsertMessageLocked(*msg)
 		s.mu.Unlock()
@@ -696,43 +934,49 @@ func (s *State) SendText(ctx context.Context, text string) error {
 	return nil
 }
 
-// SendFile ingests and broadcasts a local file via AppAPI.
+// SendFile ingests and broadcasts a local file in the active channel via AppAPI.
 func (s *State) SendFile(ctx context.Context, path string) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
 	t := tr(s.Locale())
-	msg, err := s.api.SendFile(ctx, path)
+	chID := s.ActiveChannelID()
+	msg, err := s.api.SendFileInChannel(ctx, chID, path)
 	if err != nil {
 		log.Printf("ui: SendFile(%q) failed: %v", path, err)
 		s.SetToast(t.ToastFileFailPref+err.Error(), true)
 		return err
 	}
 	if msg != nil {
-		s.mu.Lock()
-		s.upsertMessageLocked(*msg)
-		s.mu.Unlock()
+		if model.NormalizeChannelID(msg.ChannelID) == s.ActiveChannelID() {
+			s.mu.Lock()
+			s.upsertMessageLocked(*msg)
+			s.mu.Unlock()
+		}
 		s.SetToast(t.ToastFileSentPref+fileDisplayName(msg, path), false)
 	}
 	return nil
 }
 
-// SendBytes ingests and broadcasts in-memory bytes (e.g., pasted clipboard image).
+// SendBytes ingests and broadcasts in-memory bytes (e.g., pasted clipboard image) in the active channel.
 func (s *State) SendBytes(ctx context.Context, fileName, mimeType string, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
 	t := tr(s.Locale())
-	msg, err := s.api.SendBytes(ctx, fileName, mimeType, data)
+	chID := s.ActiveChannelID()
+	msg, err := s.api.SendBytesInChannel(ctx, chID, fileName, mimeType, data)
 	if err != nil {
 		log.Printf("ui: SendBytes(%q, %d bytes) failed: %v", fileName, len(data), err)
 		s.SetToast(t.ToastPasteFailPref+err.Error(), true)
 		return err
 	}
 	if msg != nil {
-		s.mu.Lock()
-		s.upsertMessageLocked(*msg)
-		s.mu.Unlock()
+		if model.NormalizeChannelID(msg.ChannelID) == s.ActiveChannelID() {
+			s.mu.Lock()
+			s.upsertMessageLocked(*msg)
+			s.mu.Unlock()
+		}
 		s.SetToast(t.ToastSentPref+fileName, false)
 	}
 	return nil
@@ -752,20 +996,28 @@ func (s *State) DeleteMessage(ctx context.Context, msgID string) error {
 	return nil
 }
 
-// ClearAllMessages clears all chat messages across paired devices while preserving local files.
-func (s *State) ClearAllMessages(ctx context.Context) error {
+// ClearActiveChannel clears chat messages in the currently active channel while preserving local files.
+func (s *State) ClearActiveChannel(ctx context.Context) error {
 	t := tr(s.Locale())
-	if err := s.api.ClearAllMessages(ctx); err != nil {
-		log.Printf("ui: ClearAllMessages failed: %v", err)
+	chID := s.ActiveChannelID()
+	if err := s.api.ClearChannelMessages(ctx, chID); err != nil {
+		log.Printf("ui: ClearChannelMessages(%q) failed: %v", chID, err)
 		s.SetToast(t.ToastClearFailPref+err.Error(), true)
 		return err
 	}
 	s.mu.Lock()
-	s.messages = nil
-	s.searchResults = nil
+	if model.NormalizeChannelID(s.activeChannelID) == chID {
+		s.messages = nil
+		s.searchResults = nil
+	}
 	s.mu.Unlock()
 	s.SetToast(t.ToastHistoryCleared, false)
 	return nil
+}
+
+// ClearAllMessages clears chat messages in the currently active channel (alias preserved for compatibility).
+func (s *State) ClearAllMessages(ctx context.Context) error {
+	return s.ClearActiveChannel(ctx)
 }
 
 // ResolveLocalFile resolves the verified local filesystem path for blobHash and updates
@@ -904,6 +1156,91 @@ func (s *State) CreatePairingCode(ctx context.Context, ttlSeconds int) (string, 
 		return "", model.PairingToken{}, err
 	}
 	return code, tok, nil
+}
+
+// CreateChannelPairingCode opens a short-lived pairing session targeting channelID.
+func (s *State) CreateChannelPairingCode(ctx context.Context, channelID string, ttlSeconds int) (string, model.PairingToken, error) {
+	code, tok, err := s.api.CreateChannelPairingCode(ctx, model.NormalizeChannelID(channelID), ttlSeconds)
+	if err != nil {
+		s.SetToast(tr(s.Locale()).ToastPairFailPref+err.Error(), true)
+		return "", model.PairingToken{}, err
+	}
+	return code, tok, nil
+}
+
+// CreateChannel creates a new channel with the specified initial member device IDs.
+func (s *State) CreateChannel(ctx context.Context, name string, memberDeviceIDs []string) (*model.Channel, error) {
+	t := tr(s.Locale())
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%s", t.ErrChannelNameEmpty)
+	}
+	ch, err := s.api.CreateChannel(ctx, trimmed, memberDeviceIDs)
+	if err != nil {
+		s.SetToast(t.ToastChannelCreateFailPref+err.Error(), true)
+		return nil, err
+	}
+	s.reloadChannelsAndReconcile()
+	dispName := trimmed
+	if ch != nil {
+		dispName = ChannelDisplayName(*ch, s.Locale())
+	}
+	s.SetToast(fmt.Sprintf(t.ToastChannelCreatedF, dispName), false)
+	return ch, nil
+}
+
+// RenameChannel updates the display name of an existing channel.
+func (s *State) RenameChannel(ctx context.Context, channelID, newName string) error {
+	t := tr(s.Locale())
+	chID := model.NormalizeChannelID(channelID)
+	trimmed := strings.TrimSpace(newName)
+	if chID != model.DefaultChannelID && trimmed == "" {
+		return fmt.Errorf("%s", t.ErrChannelNameEmpty)
+	}
+	if err := s.api.RenameChannel(ctx, chID, trimmed); err != nil {
+		s.SetToast(t.ToastChannelRenameFailPref+err.Error(), true)
+		return err
+	}
+	s.reloadChannelsAndReconcile()
+	s.SetToast(t.ToastChannelRenamed, false)
+	return nil
+}
+
+// DeleteChannel deletes a custom channel and falls back if it was active.
+func (s *State) DeleteChannel(ctx context.Context, channelID string) error {
+	t := tr(s.Locale())
+	chID := model.NormalizeChannelID(channelID)
+	if err := s.api.DeleteChannel(ctx, chID); err != nil {
+		s.SetToast(t.ToastChannelDeleteFailPref+err.Error(), true)
+		return err
+	}
+	s.reloadChannelsAndReconcile()
+	s.SetToast(t.ToastChannelDeleted, false)
+	return nil
+}
+
+// AddChannelMember adds deviceID to channelID.
+func (s *State) AddChannelMember(ctx context.Context, channelID, deviceID string) error {
+	t := tr(s.Locale())
+	chID := model.NormalizeChannelID(channelID)
+	if err := s.api.AddChannelMember(ctx, chID, deviceID); err != nil {
+		s.SetToast(t.ToastChannelMemberFailPref+err.Error(), true)
+		return err
+	}
+	s.reloadChannelsAndReconcile()
+	return nil
+}
+
+// RemoveChannelMember removes deviceID from channelID and reconciles active channel if self left.
+func (s *State) RemoveChannelMember(ctx context.Context, channelID, deviceID string) error {
+	t := tr(s.Locale())
+	chID := model.NormalizeChannelID(channelID)
+	if err := s.api.RemoveChannelMember(ctx, chID, deviceID); err != nil {
+		s.SetToast(t.ToastChannelMemberFailPref+err.Error(), true)
+		return err
+	}
+	s.reloadChannelsAndReconcile()
+	return nil
 }
 
 // CancelPairing stops any active pairing listener.
@@ -1100,6 +1437,66 @@ func (s *State) syncAIStateLocked(ctrl AIController) {
 	s.aiStatus = st
 	s.mu.Unlock()
 	s.notifyInvalidate()
+}
+
+func sortChannels(chs []model.Channel) []model.Channel {
+	out := make([]model.Channel, 0, len(chs))
+	for _, ch := range chs {
+		if ch.Deleted {
+			continue
+		}
+		out = append(out, ch.Clone())
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		di := out[i].IsDefault || out[i].ChannelID == model.DefaultChannelID
+		dj := out[j].IsDefault || out[j].ChannelID == model.DefaultChannelID
+		if di != dj {
+			return di
+		}
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].ChannelID < out[j].ChannelID
+	})
+	return out
+}
+
+func splitChannels(channels []model.Channel, selfDeviceID string) (joined, other []model.Channel) {
+	for _, ch := range channels {
+		if ch.HasMember(selfDeviceID) {
+			joined = append(joined, ch.Clone())
+		} else {
+			other = append(other, ch.Clone())
+		}
+	}
+	return joined, other
+}
+
+func (s *State) reconcileActiveChannelLocked() (bool, string) {
+	cur := model.NormalizeChannelID(s.activeChannelID)
+	if len(s.channels) == 0 {
+		s.activeChannelID = model.DefaultChannelID
+		return cur != model.DefaultChannelID, model.DefaultChannelID
+	}
+	joined, _ := splitChannels(s.channels, s.identity.DeviceID)
+	for _, ch := range joined {
+		if ch.ChannelID == cur {
+			s.activeChannelID = cur
+			return false, cur
+		}
+	}
+	for _, ch := range joined {
+		if ch.IsDefault || ch.ChannelID == model.DefaultChannelID {
+			s.activeChannelID = ch.ChannelID
+			return cur != ch.ChannelID, ch.ChannelID
+		}
+	}
+	if len(joined) > 0 {
+		s.activeChannelID = joined[0].ChannelID
+		return cur != joined[0].ChannelID, joined[0].ChannelID
+	}
+	s.activeChannelID = model.DefaultChannelID
+	return cur != model.DefaultChannelID, model.DefaultChannelID
 }
 
 func sortMessagesAsc(msgs []model.Message) {

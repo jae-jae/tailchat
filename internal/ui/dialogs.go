@@ -261,7 +261,7 @@ func (d SettingsDraft) ToConfig() (model.AppConfig, error) {
 	}, nil
 }
 
-// renderDevicesPopover renders the lightweight Devices-only popover anchored to the header action bar.
+// renderDevicesPopover renders the lightweight Devices-only popover anchored to the header action bar or sidebar footer.
 func (a *App) renderDevicesPopover(c *mygoui.Context, anchor, actionsAnchor mygoui.Element, snap ViewSnapshot) {
 	p := zenPal(c)
 	t := tr(snap.Locale)
@@ -270,9 +270,14 @@ func (a *App) renderDevicesPopover(c *mygoui.Context, anchor, actionsAnchor mygo
 		if attachTarget == (mygoui.Element{}) {
 			attachTarget = anchor
 		}
-		panel.AttachTo(attachTarget, mygoui.AnchorBottomRight, mygoui.AnchorTopRight).
-			Margin(10, 0, 0, 0).
-			Width(356).
+		if a.devicesPopoverFromSidebar && anchor != (mygoui.Element{}) {
+			panel.AttachTo(anchor, mygoui.AnchorTopLeft, mygoui.AnchorBottomLeft).
+				Margin(0, 0, 8, 0)
+		} else {
+			panel.AttachTo(attachTarget, mygoui.AnchorBottomRight, mygoui.AnchorTopRight).
+				Margin(10, 0, 0, 0)
+		}
+		panel.Width(356).
 			MaxWidthPercent(92).
 			Padding(14).
 			Radius(16).
@@ -353,6 +358,496 @@ func (a *App) renderDevicesPopover(c *mygoui.Context, anchor, actionsAnchor mygo
 	})
 }
 
+func (a *App) renderChannelMembersPopover(c *mygoui.Context, anchor, actionsAnchor mygoui.Element, snap ViewSnapshot) {
+	p := zenPal(c)
+	t := tr(snap.Locale)
+	activeCh := snap.ActiveChannel()
+	chName := ChannelDisplayName(activeCh, snap.Locale)
+
+	totalMembers := len(activeCh.Members)
+	onlineMembers := snap.ChannelOnlineCount
+	if activeCh.HasMember(snap.Identity.DeviceID) {
+		onlineMembers++
+	}
+	if totalMembers < onlineMembers {
+		totalMembers = onlineMembers
+	}
+
+	mygoui.PopoverBase(c.Key("popover-channel-members"), anchor, &a.channelMembersOpen, func(panel mygoui.Element) {
+		attachTarget := actionsAnchor
+		if attachTarget == (mygoui.Element{}) {
+			attachTarget = anchor
+		}
+		panel.AttachTo(attachTarget, mygoui.AnchorBottomRight, mygoui.AnchorTopRight).
+			Margin(10, 0, 0, 0).
+			Width(356).
+			MaxWidthPercent(92).
+			Padding(14).
+			Radius(16).
+			Background(p.Surface).
+			Border(1, p.Border).
+			Shadow(0, 14, 36, 0, p.ShadowPopover)
+
+		mygoui.Column(c).Gap(10).FillWidth().Children(func() {
+			mygoui.Row(c).AlignItems(mygoui.Center).Gap(6).FillWidth().Children(func() {
+				mygoui.Icon(c, iconHash).Size(13, 13).TextColor(p.Accent)
+				mygoui.Text(c, chName).FontSize(13.5).Bold().TextColor(p.Ink).Shrink(1).MinWidth(0).SingleLine()
+				mygoui.Text(c, "· "+t.ChannelMembersTitle).FontSize(12).TextColor(p.InkSecondary).NoWrap()
+				mygoui.Spacer(c)
+
+				badgeBg := p.InputFill
+				badgeFg := p.InkMuted
+				if snap.ChannelOnlineCount > 0 {
+					badgeBg = p.DirectSoft
+					badgeFg = p.DirectText
+				}
+				mygoui.Row(c).
+					Padding(2, 8).
+					Radius(99).
+					Background(badgeBg).
+					Shrink(0).
+					Children(func() {
+						mygoui.Text(c, fmt.Sprintf(t.ChannelOnlineSummaryF, onlineMembers, totalMembers)).
+							FontSize(11).
+							FontWeight(600).
+							TextColor(badgeFg).
+							NoWrap()
+					})
+			})
+
+			if len(snap.Devices) == 0 {
+				mygoui.Text(c, t.NoPairedDevices).FontSize(12).TextColor(p.InkMuted)
+			} else {
+				mygoui.Scroll(c.Key("popover-ch-members-scroll")).MaxHeight(360).FillWidth().Children(func() {
+					mygoui.Column(c).Gap(6).FillWidth().Children(func() {
+						for _, dev := range snap.Devices {
+							a.renderChannelMemberDeviceRow(c, snap, activeCh, dev)
+						}
+					})
+				})
+			}
+
+			if a.channelMembersErr != "" {
+				mygoui.Text(c, a.channelMembersErr).FontSize(11.5).TextColor(p.Danger).Wrap()
+			}
+
+			footBtn := mygoui.ButtonBase(c.Key("btn-pair-to-channel"))
+			footBg := p.AccentSoft
+			footBorder := p.AccentBorder
+			if footBtn.Pressed() {
+				footBg = p.AccentSoftPress
+				footBorder = p.Accent.Alpha(0.45)
+			} else if footBtn.Hovered() {
+				footBg = p.AccentSoftHover
+				footBorder = p.Accent.Alpha(0.38)
+			}
+			footBtn.Height(34).
+				FillWidth().
+				Radius(99).
+				Gap(6).
+				Background(footBg).
+				Border(1, footBorder).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Cursor(mygoui.CursorPointer).
+				Label(t.PairDeviceToChannel).
+				Children(func() {
+					mygoui.Icon(c, iconQRCode).Size(14, 14).TextColor(p.Accent)
+					mygoui.Text(c, t.PairDeviceToChannel).FontSize(12).FontWeight(600).TextColor(p.Accent).NoWrap()
+				})
+			if footBtn.Clicked() {
+				a.openChannelPairingFlow(activeCh.ChannelID, 0)
+			}
+		})
+	})
+}
+
+func (a *App) renderChannelMemberDeviceRow(c *mygoui.Context, snap ViewSnapshot, ch model.Channel, dev model.Device) {
+	p := zenPal(c)
+	t := tr(snap.Locale)
+	isSelf := dev.IsSelf || (snap.Identity.DeviceID != "" && dev.DeviceID == snap.Identity.DeviceID)
+	isMember := ch.HasMember(dev.DeviceID)
+	peer, hasPeer := snap.Peers[dev.DeviceID]
+
+	title := dev.Name
+	if title == "" {
+		title = shortID(dev.DeviceID)
+	}
+
+	pillText := t.Offline
+	pillFg := p.InkMuted
+	pillBg := p.InputFill
+	subText := shortID(dev.DeviceID)
+	if isSelf {
+		pillText = t.ThisDevice
+		pillFg = p.Accent
+		pillBg = p.AccentSoft
+		if !snap.Config.DirectListenDisabled && len(snap.LocalDirectAddrs) > 0 {
+			subText = "LAN " + snap.LocalDirectAddrs[0]
+		}
+	} else {
+		customAddr := strings.TrimSpace(snap.Config.PeerDirectAddrs[dev.DeviceID])
+		if hasPeer && peer.Connected {
+			switch peer.PathKind {
+			case model.ConnPathCustomDirect:
+				pillText = t.CustomDirect
+				pillFg = p.CustomDirect
+				pillBg = p.CustomDirectSoft
+				subText = peer.Endpoint
+			case model.ConnPathLAN:
+				pillText = t.LANDirect
+				pillFg = p.LANDirect
+				pillBg = p.LANDirectSoft
+				subText = peer.Endpoint
+			case model.ConnPathDirect:
+				pillText = t.P2PDirect
+				pillFg = p.DirectText
+				pillBg = p.DirectSoft
+				subText = peer.Endpoint
+			case model.ConnPathDERP:
+				pillText = t.DERPRelay
+				pillFg = p.DERPText
+				pillBg = p.DERPSoft
+				subText = peer.DERPRegion
+			}
+		} else if customAddr != "" {
+			subText = fmt.Sprintf(t.CustomDirectTagF, customAddr)
+		} else if len(dev.DirectAddrs) > 0 {
+			subText = dev.DirectAddrs[0]
+		}
+		if subText == "" {
+			subText = shortID(dev.DeviceID)
+		}
+	}
+
+	mygoui.Row(c.Key("ch-mem-row-"+dev.DeviceID)).
+		Padding(8, 10).
+		Gap(8).
+		Radius(11).
+		Background(p.SurfaceSubtle).
+		Border(1, p.Border).
+		AlignItems(mygoui.Center).
+		FillWidth().
+		Children(func() {
+			checked := isMember
+			mygoui.Checkbox(c.Key("chk-ch-member-"+dev.DeviceID), &checked, "").Label(title)
+			if checked != isMember && !a.channelMembersBusy {
+				devID := dev.DeviceID
+				chID := ch.ChannelID
+				if checked {
+					a.channelMembersErr = ""
+					a.channelMembersBusy = true
+					a.dispatchAsync(func() {
+						err := a.state.AddChannelMember(context.Background(), chID, devID)
+						a.asyncMu.Lock()
+						a.pendingChannelMembersDone = true
+						if err != nil {
+							a.pendingChannelMembersErr = err.Error()
+						}
+						a.asyncMu.Unlock()
+						a.invalidate()
+					})
+					a.drainPendingAsync()
+				} else {
+					if len(ch.Members) <= 1 {
+						a.channelMembersErr = t.ErrChannelMinOneMember
+					} else {
+						a.channelMembersErr = ""
+						a.channelMembersBusy = true
+						a.dispatchAsync(func() {
+							err := a.state.RemoveChannelMember(context.Background(), chID, devID)
+							a.asyncMu.Lock()
+							a.pendingChannelMembersDone = true
+							if err != nil {
+								a.pendingChannelMembersErr = err.Error()
+							}
+							a.asyncMu.Unlock()
+							a.invalidate()
+						})
+						a.drainPendingAsync()
+					}
+				}
+			}
+
+			mygoui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				mygoui.Row(c).Gap(6).AlignItems(mygoui.Center).FillWidth().Children(func() {
+					mygoui.Text(c, title).FontSize(12).Bold().TextColor(p.Ink).Shrink(1).MinWidth(0).SingleLine()
+					mygoui.Row(c).Padding(1, 6).Radius(99).Background(pillBg).Shrink(0).Children(func() {
+						mygoui.Text(c, pillText).FontSize(10).FontWeight(650).TextColor(pillFg).NoWrap()
+					})
+				})
+				mygoui.Text(c, subText).
+					FontSize(10.5).
+					Font("SF Mono, Menlo, monospace").
+					TextColor(p.InkMuted).
+					FillWidth().
+					SingleLine()
+			})
+		})
+}
+
+func (a *App) renderCreateChannelModal(c *mygoui.Context, snap ViewSnapshot) {
+	if !a.createChannelOpen {
+		return
+	}
+	p := zenPal(c)
+	t := tr(snap.Locale)
+
+	mygoui.DialogBase(c.Key("modal-create-channel"), &a.createChannelOpen, func(backdrop, panel mygoui.Element) {
+		backdrop.Background(p.Backdrop)
+		panel.Width(380).
+			MaxWidthPercent(92).
+			MaxHeightPercent(86).
+			Padding(18).
+			Radius(18).
+			Background(p.Surface).
+			Border(1, p.Border).
+			Shadow(0, 24, 56, 0, p.ShadowModal)
+
+		mygoui.Column(c).Gap(12).FillWidth().Children(func() {
+			mygoui.Row(c).AlignItems(mygoui.Center).FillWidth().Children(func() {
+				mygoui.Text(c, t.NewChannelTitle).FontSize(15.5).Bold().TextColor(p.Ink)
+				mygoui.Spacer(c)
+				if zenCircleBtn(c, "create-ch-close", iconX, t.Close, false).Clicked() {
+					a.createChannelOpen = false
+				}
+			})
+
+			mygoui.Column(c).Gap(5).FillWidth().Children(func() {
+				mygoui.Text(c, t.ChannelNameLabel).FontSize(12).FontWeight(600).TextColor(p.Ink)
+				mygoui.TextInput(c.Key("create-channel-name"), &a.createChannelName).
+					Placeholder(t.ChannelNamePlace).
+					Label(t.ChannelNameLabel).
+					AutoFocus().
+					FillWidth()
+			})
+
+			mygoui.Column(c).Gap(6).FillWidth().Children(func() {
+				mygoui.Text(c, t.ChannelInitialMembers).FontSize(12).FontWeight(600).TextColor(p.Ink)
+				mygoui.Scroll(c.Key("create-ch-members-scroll")).MaxHeight(220).FillWidth().Children(func() {
+					mygoui.Column(c).Gap(6).FillWidth().Children(func() {
+						for _, dev := range snap.Devices {
+							isSelf := dev.IsSelf || (snap.Identity.DeviceID != "" && dev.DeviceID == snap.Identity.DeviceID)
+							label := dev.Name
+							if label == "" {
+								label = shortID(dev.DeviceID)
+							}
+							if isSelf {
+								label += " (" + t.ThisDevice + ")"
+							}
+							checked := a.createChannelMembers[dev.DeviceID]
+							mygoui.Row(c.Key("create-ch-dev-"+dev.DeviceID)).
+								Padding(7, 10).
+								Radius(10).
+								Background(p.SurfaceSubtle).
+								Border(1, p.Border).
+								AlignItems(mygoui.Center).
+								FillWidth().
+								Children(func() {
+									mygoui.Checkbox(c.Key("chk-create-ch-"+dev.DeviceID), &checked, label)
+								})
+							if a.createChannelMembers == nil {
+								a.createChannelMembers = make(map[string]bool)
+							}
+							a.createChannelMembers[dev.DeviceID] = checked
+						}
+					})
+				})
+			})
+
+			if a.createChannelErr != "" {
+				mygoui.Text(c, a.createChannelErr).FontSize(11.5).TextColor(p.Danger).Wrap()
+			}
+
+			mygoui.Row(c).Gap(8).Justify(mygoui.End).FillWidth().Children(func() {
+				if zenPillBtn(c, "btn-cancel-create-channel", t.Cancel, false, a.createChannelSaving).Clicked() && !a.createChannelSaving {
+					a.createChannelOpen = false
+				}
+				if zenPillBtn(c, "btn-submit-create-channel", t.CreateChannelBtn, true, a.createChannelSaving).Clicked() && !a.createChannelSaving {
+					name := strings.TrimSpace(a.createChannelName)
+					if name == "" {
+						a.createChannelErr = t.ErrChannelNameEmpty
+						return
+					}
+					var memberIDs []string
+					for _, dev := range snap.Devices {
+						if a.createChannelMembers[dev.DeviceID] {
+							memberIDs = append(memberIDs, dev.DeviceID)
+						}
+					}
+					if len(memberIDs) == 0 {
+						a.createChannelErr = t.ErrChannelMinOneMember
+						return
+					}
+					a.createChannelErr = ""
+					a.createChannelSaving = true
+					a.dispatchAsync(func() {
+						ch, err := a.state.CreateChannel(context.Background(), name, memberIDs)
+						if err == nil && ch != nil {
+							a.state.SelectChannel(ch.ChannelID)
+						}
+						a.asyncMu.Lock()
+						a.pendingCreateChannelDone = true
+						if err != nil {
+							a.pendingCreateChannelErr = err.Error()
+						} else if ch != nil {
+							a.pendingCreateChannelID = ch.ChannelID
+						}
+						a.asyncMu.Unlock()
+						a.invalidate()
+					})
+					a.drainPendingAsync()
+				}
+			})
+		})
+	})
+}
+
+func (a *App) renderChannelSettingsModal(c *mygoui.Context, snap ViewSnapshot) {
+	if !a.channelSettingsOpen {
+		return
+	}
+	p := zenPal(c)
+	t := tr(snap.Locale)
+
+	targetID := model.NormalizeChannelID(a.channelSettingsID)
+	targetCh := model.Channel{
+		ChannelID: targetID,
+		IsDefault: targetID == model.DefaultChannelID,
+	}
+	for _, ch := range snap.Channels {
+		if ch.ChannelID == targetID {
+			targetCh = ch
+			break
+		}
+	}
+	isDefault := targetCh.IsDefault || targetCh.ChannelID == model.DefaultChannelID
+	dispName := ChannelDisplayName(targetCh, snap.Locale)
+
+	mygoui.DialogBase(c.Key("modal-channel-settings"), &a.channelSettingsOpen, func(backdrop, panel mygoui.Element) {
+		backdrop.Background(p.Backdrop)
+		panel.Width(380).
+			MaxWidthPercent(92).
+			Padding(18).
+			Radius(18).
+			Background(p.Surface).
+			Border(1, p.Border).
+			Shadow(0, 24, 56, 0, p.ShadowModal)
+
+		mygoui.Column(c).Gap(13).FillWidth().Children(func() {
+			mygoui.Row(c).AlignItems(mygoui.Center).FillWidth().Children(func() {
+				mygoui.Text(c, t.ChannelSettingsTitle).FontSize(15.5).Bold().TextColor(p.Ink)
+				mygoui.Spacer(c)
+				if zenCircleBtn(c, "ch-settings-close", iconX, t.Close, false).Clicked() {
+					a.channelSettingsOpen = false
+				}
+			})
+
+			mygoui.Column(c).Gap(5).FillWidth().Children(func() {
+				mygoui.Text(c, t.ChannelRenameLabel).FontSize(12).FontWeight(600).TextColor(p.Ink)
+				placeholder := t.ChannelNamePlace
+				if isDefault {
+					placeholder = t.DefaultChannelName
+				}
+				mygoui.TextInput(c.Key("channel-rename-input"), &a.channelRenameInput).
+					Placeholder(placeholder).
+					Label(t.ChannelRenameLabel).
+					FillWidth()
+				if isDefault {
+					mygoui.Text(c, t.ChannelRenameHintDefault).FontSize(11).TextColor(p.InkMuted).Wrap()
+				}
+			})
+
+			if !isDefault {
+				mygoui.Column(c).
+					Padding(11, 12).
+					Gap(8).
+					Radius(12).
+					Background(p.DangerSoft).
+					Border(1, p.DangerBorder).
+					FillWidth().
+					Children(func() {
+						if !a.channelDeleteConfirming {
+							mygoui.Row(c).AlignItems(mygoui.Center).Gap(8).FillWidth().Children(func() {
+								mygoui.Text(c, t.DeleteChannelNote).FontSize(11.5).TextColor(p.DangerDark).Grow(1).Wrap()
+								if zenDangerPillBtn(c, "btn-delete-channel", t.DeleteChannelBtn).Clicked() && !a.channelSettingsSaving {
+									a.channelDeleteConfirming = true
+								}
+							})
+						} else {
+							mygoui.Text(c, fmt.Sprintf(t.DeleteChannelConfirmTitleF, dispName)).
+								FontSize(12.5).
+								Bold().
+								TextColor(p.DangerDark)
+							mygoui.Text(c, t.DeleteChannelConfirmBody).
+								FontSize(11).
+								TextColor(p.InkSecondary).
+								Wrap()
+							mygoui.Row(c).Gap(8).Justify(mygoui.End).FillWidth().Children(func() {
+								if zenPillBtn(c, "btn-cancel-delete-channel", t.Cancel, false, a.channelSettingsSaving).Clicked() {
+									a.channelDeleteConfirming = false
+								}
+								if zenDangerSolidPillBtn(c, "btn-confirm-delete-channel", t.ConfirmDeleteBtn).Clicked() && !a.channelSettingsSaving {
+									a.channelSettingsSaving = true
+									a.channelSettingsErr = ""
+									chID := targetCh.ChannelID
+									a.dispatchAsync(func() {
+										err := a.state.DeleteChannel(context.Background(), chID)
+										a.asyncMu.Lock()
+										a.pendingChannelSettingsDone = true
+										if err != nil {
+											a.pendingChannelSettingsErr = err.Error()
+											a.pendingChannelSettingsClose = false
+										} else {
+											a.pendingChannelSettingsClose = true
+										}
+										a.asyncMu.Unlock()
+										a.invalidate()
+									})
+									a.drainPendingAsync()
+								}
+							})
+						}
+					})
+			}
+
+			if a.channelSettingsErr != "" {
+				mygoui.Text(c, a.channelSettingsErr).FontSize(11.5).TextColor(p.Danger).Wrap()
+			}
+
+			mygoui.Row(c).Gap(8).Justify(mygoui.End).FillWidth().Children(func() {
+				if zenPillBtn(c, "btn-cancel-channel-settings", t.Cancel, false, a.channelSettingsSaving).Clicked() && !a.channelSettingsSaving {
+					a.channelSettingsOpen = false
+				}
+				if zenPillBtn(c, "btn-save-channel-settings", t.SaveChannelNameBtn, true, a.channelSettingsSaving).Clicked() && !a.channelSettingsSaving {
+					trimmed := strings.TrimSpace(a.channelRenameInput)
+					if !isDefault && trimmed == "" {
+						a.channelSettingsErr = t.ErrChannelNameEmpty
+						return
+					}
+					a.channelSettingsErr = ""
+					a.channelSettingsSaving = true
+					chID := targetCh.ChannelID
+					a.dispatchAsync(func() {
+						err := a.state.RenameChannel(context.Background(), chID, trimmed)
+						a.asyncMu.Lock()
+						a.pendingChannelSettingsDone = true
+						if err != nil {
+							a.pendingChannelSettingsErr = err.Error()
+							a.pendingChannelSettingsClose = false
+						} else {
+							a.pendingChannelSettingsClose = true
+						}
+						a.asyncMu.Unlock()
+						a.invalidate()
+					})
+					a.drainPendingAsync()
+				}
+			})
+		})
+	})
+}
+
 // renderPairingModal renders the dedicated 2-tab QR-first Pairing modal.
 func (a *App) renderPairingModal(c *mygoui.Context, snap ViewSnapshot) {
 	p := zenPal(c)
@@ -398,7 +893,7 @@ func (a *App) renderPairingModal(c *mygoui.Context, snap ViewSnapshot) {
 				})
 
 			if a.pairTab == 0 {
-				a.renderPairingQRTab(c, snap.Locale)
+				a.renderPairingQRTab(c, snap)
 			} else {
 				a.renderPairingJoinTab(c, snap.Locale)
 			}
@@ -449,11 +944,31 @@ func (a *App) renderPairTabBtn(c *mygoui.Context, key string, icon *mygoui.SVG, 
 	}
 }
 
-func (a *App) renderPairingQRTab(c *mygoui.Context, loc Locale) {
+func (a *App) renderPairingQRTab(c *mygoui.Context, snap ViewSnapshot) {
 	p := zenPal(c)
+	loc := snap.Locale
 	t := tr(loc)
 	if !a.pairLoading && a.pairCode == "" && a.pairErr == "" {
 		a.ensurePairingCode()
+	}
+
+	targetChID := model.NormalizeChannelID(a.pairTargetChannelID)
+	defaultName := tr(loc).DefaultChannelName
+	var targetChName string
+	for _, ch := range snap.Channels {
+		if ch.ChannelID == model.DefaultChannelID {
+			defaultName = ChannelDisplayName(ch, loc)
+		}
+		if ch.ChannelID == targetChID {
+			targetChName = ChannelDisplayName(ch, loc)
+		}
+	}
+	if targetChName == "" {
+		targetChName = targetChID
+	}
+	pairTargetBadge := fmt.Sprintf(t.PairTargetDefaultF, defaultName)
+	if targetChID != model.DefaultChannelID {
+		pairTargetBadge = fmt.Sprintf(t.PairTargetChannelF, defaultName, targetChName)
 	}
 
 	var rem time.Duration
@@ -485,6 +1000,18 @@ func (a *App) renderPairingQRTab(c *mygoui.Context, loc Locale) {
 		AlignItems(mygoui.Center).
 		FillWidth().
 		Children(func() {
+			mygoui.Row(c).
+				Padding(3, 10).
+				Gap(5).
+				Radius(99).
+				Background(p.AccentSoft).
+				Border(1, p.AccentBorder).
+				AlignItems(mygoui.Center).
+				Children(func() {
+					mygoui.Icon(c, iconHash).Size(11, 11).TextColor(p.Accent)
+					mygoui.Text(c, pairTargetBadge).FontSize(11).FontWeight(600).TextColor(p.Accent).SingleLine()
+				})
+
 			// Crisp white QR frame when showing the QR code; themed surface for loading/expired states.
 			mygoui.Column(c).
 				Width(196).
@@ -2099,10 +2626,12 @@ func (a *App) renderClearConfirmModal(c *mygoui.Context, snap ViewSnapshot) {
 		return
 	}
 	p := zenPal(c)
-	t := tr(a.settingsDraft.SelectedLocale())
+	loc := a.settingsDraft.SelectedLocale()
 	if !a.settingsOpen {
-		t = tr(snap.Locale)
+		loc = snap.Locale
 	}
+	t := tr(loc)
+	chName := ChannelDisplayName(snap.ActiveChannel(), loc)
 
 	mygoui.DialogBase(c.Key("modal-clear-confirm"), &a.clearConfirmOpen, func(backdrop, panel mygoui.Element) {
 		backdrop.Background(p.BackdropStrong)
@@ -2125,10 +2654,10 @@ func (a *App) renderClearConfirmModal(c *mygoui.Context, snap ViewSnapshot) {
 					Children(func() {
 						mygoui.Icon(c, iconAlertTriangle).Size(18, 18).TextColor(p.Danger)
 					})
-				mygoui.Text(c, t.ClearConfirmTitle).FontSize(15).Bold().TextColor(p.Ink).Grow(1).Wrap()
+				mygoui.Text(c, fmt.Sprintf(t.ClearChannelConfirmTitleF, chName)).FontSize(15).Bold().TextColor(p.Ink).Grow(1).Wrap()
 			})
 
-			mygoui.Text(c, t.ClearConfirmBody).
+			mygoui.Text(c, fmt.Sprintf(t.ClearChannelConfirmBodyF, chName)).
 				FontSize(12.5).
 				TextColor(p.InkSecondary).
 				Wrap().
@@ -2142,7 +2671,7 @@ func (a *App) renderClearConfirmModal(c *mygoui.Context, snap ViewSnapshot) {
 					a.clearConfirmOpen = false
 					a.settingsOpen = false
 					a.dispatchAsync(func() {
-						_ = a.state.ClearAllMessages(context.Background())
+						_ = a.state.ClearActiveChannel(context.Background())
 					})
 				}
 			})

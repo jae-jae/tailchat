@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -151,16 +152,16 @@ func RunWithOptions(api model.AppAPI, opts RunOptions) error {
 
 		w := mygo.NewWindow(mygo.WindowOptions{
 			Title:                "TailChat",
-			Width:                540,
+			Width:                760,
 			Height:               740,
-			MinWidth:             420,
+			MinWidth:             460,
 			MinHeight:            540,
 			TitleBarStyle:        mygo.TitleBarHiddenInset,
 			TitleBarHeight:       titleBarHeight,
 			HideWindowButtons:    runtime.GOOS == "linux",
 			TrafficLightPosition: &mygo.Point{X: 16, Y: 22},
 			BackgroundColor:      platformWindowBgHex(initialDark),
-			StateKey:             "tailchat-zen-v1",
+			StateKey:             "tailchat-zen-v2",
 			Content:              mygoui.View(app.View),
 		})
 		mu.Lock()
@@ -313,14 +314,12 @@ func RunWithOptions(api model.AppAPI, opts RunOptions) error {
 				return
 			}
 			t := tr(state.Locale())
+			chName := state.ChannelDisplayNameForID(msg.ChannelID)
 			mygo.RunOnMain(func() {
 				if w.IsVisible() && w.IsFocused() {
 					return
 				}
-				title := "TailChat"
-				if msg.AuthorName != "" {
-					title = fmt.Sprintf("TailChat · %s", msg.AuthorName)
-				}
+				title := formatDesktopNotificationTitle(msg.ChannelID, chName, msg.AuthorName)
 				body := msg.TextBody
 				if msg.Kind == model.MessageKindFile && msg.File != nil {
 					body = fmt.Sprintf(t.NotifySharedFileF, msg.File.FileName, FormatBytes(msg.File.FileSize))
@@ -370,6 +369,25 @@ func RunWithOptions(api model.AppAPI, opts RunOptions) error {
 	err := mygo.App.Run()
 	shutdownOnce()
 	return err
+}
+
+func formatDesktopNotificationTitle(chID, chName, authorName string) string {
+	normID := model.NormalizeChannelID(chID)
+	author := strings.TrimSpace(authorName)
+	ch := strings.TrimSpace(chName)
+	if normID != model.DefaultChannelID {
+		if ch == "" {
+			ch = normID
+		}
+		if author != "" {
+			return fmt.Sprintf("TailChat · [%s] %s", ch, author)
+		}
+		return fmt.Sprintf("TailChat · [%s]", ch)
+	}
+	if author != "" {
+		return fmt.Sprintf("TailChat · %s", author)
+	}
+	return "TailChat"
 }
 
 func isDesktopPlatform() bool {
