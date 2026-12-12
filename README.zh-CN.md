@@ -121,6 +121,21 @@ go tool mygo build -platform ios
 
 </details>
 
+## 桌面端 AI 集成（仅发送）
+
+TailChat 桌面端内置可选的本机回环（`127.0.0.1`）AI 集成服务，支持从 Claude Code、Cursor、Codex、Claude Desktop 或本地 Agent 直接向 TailChat 发送文本与本地文件，并实时 P2P 同步到手机和其他已配对设备。
+
+- 在桌面端 **设置 → AI → 启用本地 AI 服务** 开启（默认关闭，仅开放 `send_text` / `send_file` 只写能力，带 256-bit Bearer Token 与 Host/Origin 安全校验，不开放历史读取与删除）。
+- **MCP（Streamable HTTP）**：在 **设置 → AI** 中一键点击「复制 MCP 配置 (JSON)」（端点 `http://127.0.0.1:19842/mcp`）。
+- **MCP（Stdio 代理）**：对仅支持 stdio 的 MCP 客户端可直接运行 `tailchat mcp`。
+- **CLI 命令行**：
+  ```bash
+  tailchat send "构建已完成"
+  cat notes.md | tailchat send -
+  tailchat send -f ./dist/report.pdf
+  ```
+- **Agent Skill 模板**：见 [`docs/ai-skill/SKILL.md`](docs/ai-skill/SKILL.md)。
+
 ## 仓库结构
 
 ```text
@@ -132,6 +147,7 @@ internal/
 ├── store/                # SQLite WAL + FTS5 存储与 1 MiB BLAKE3 分块 CAS
 ├── transport/            # Tailcat 网格、局域网/自定义 IP TCP+mTLS 直连与 yamux 多路复用
 ├── syncproto/            # 签名成员 Gossip、配对、Vector Clock 同步与续传下载器
+├── aiapi/                # 桌面端本机回环 AI REST API、Streamable HTTP 与 stdio MCP
 ├── updater/              # 签名应用内自动更新、增量补丁与 Release Notes 解析
 └── ui/                   # MyGo GPU 原生界面、日夜间主题、双语、二维码、媒体预览与系统托盘
 plugins/mobilebridge/     # Android (Kotlin) / iOS (Swift) 原生桥接插件

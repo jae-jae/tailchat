@@ -121,6 +121,21 @@ go tool mygo build -platform ios
 
 </details>
 
+## Desktop AI Integration (Send-Only)
+
+TailChat Desktop includes an opt-in, loopback-only (`127.0.0.1`) AI integration so external AI tools (Claude Code, Cursor, Codex, Claude Desktop, local agents, or shell scripts) can push text or local files directly into TailChat and sync them to your phone and paired devices.
+
+- Enable it in **Settings → AI → Enable local AI service** (off by default, protected by a 256-bit Bearer token + Host/Origin checks, send-only with no history read/delete access).
+- **MCP (Streamable HTTP)**: Click **Copy MCP Config (JSON)** in **Settings → AI** (`POST http://127.0.0.1:19842/mcp`, exposing `send_text` and `send_file`).
+- **MCP (Stdio proxy)**: Run `tailchat mcp` for stdio-only MCP clients.
+- **CLI**:
+  ```bash
+  tailchat send "Build ready"
+  cat notes.md | tailchat send -
+  tailchat send -f ./dist/report.pdf
+  ```
+- **Agent Skill template**: See [`docs/ai-skill/SKILL.md`](docs/ai-skill/SKILL.md).
+
 ## Project Structure
 
 ```text
@@ -132,6 +147,7 @@ internal/
 ├── store/                # SQLite WAL + FTS5 store & 1 MiB BLAKE3 chunk CAS
 ├── transport/            # Tailcat mesh, LAN/Custom-IP TCP+mTLS direct & yamux muxing
 ├── syncproto/            # Signed membership gossip, pairing, vector clock & downloader
+├── aiapi/                # Desktop-only loopback AI REST API, Streamable HTTP & stdio MCP
 ├── updater/              # Signed in-app auto-updater, delta patches & release notes
 └── ui/                   # MyGo GPU-native UI, Light/Dark themes, i18n, QR, media & tray
 plugins/mobilebridge/     # Android (Kotlin) / iOS (Swift) native bridge plugin
