@@ -336,12 +336,17 @@ func (s *Service) UpdateConfig(ctx context.Context, cfg model.AppConfig) error {
 	}
 	rawDownloadDir := cfg.DownloadDir
 	trimmedDownloadDir := strings.TrimSpace(rawDownloadDir)
-	if trimmedDownloadDir == "" {
+	if isIOSSandboxPlatform(s.Identity().Platform) && strings.TrimSpace(s.opts.DownloadDir) != "" {
+		cfg.DownloadDir = filepath.Clean(s.opts.DownloadDir)
+	} else if trimmedDownloadDir == "" {
 		cfg.DownloadDir = oldCfg.DownloadDir
 		if strings.TrimSpace(cfg.DownloadDir) == "" {
 			cfg.DownloadDir = s.opts.DownloadDir
 		}
 	} else {
+		if relocated, ok := s.relocateLocalPath(trimmedDownloadDir); ok {
+			trimmedDownloadDir = relocated
+		}
 		expanded, err := expandAndCleanDir(trimmedDownloadDir)
 		if err != nil {
 			return fmt.Errorf("invalid download directory %q: %w", rawDownloadDir, err)
@@ -751,6 +756,11 @@ func (s *Service) ResolveLocalFile(ctx context.Context, blobHash string) (string
 		return "", fmt.Errorf("file blob %s not found", blobHash)
 	}
 
+	if relocated, ok := s.relocateLocalPath(blob.LocalPath); ok && isUsableLocalFile(relocated, blob.BlobHash) {
+		blob.LocalPath = relocated
+		_ = s.store.UpsertFileBlob(*blob)
+		return blob.LocalPath, nil
+	}
 	if isUsableLocalFile(blob.LocalPath, blob.BlobHash) {
 		return blob.LocalPath, nil
 	}
@@ -788,12 +798,22 @@ func (s *Service) ResolveLocalFile(ctx context.Context, blobHash string) (string
 
 // ListMessages returns paginated messages from the local store.
 func (s *Service) ListMessages(limit int, beforeMsgID string) ([]model.Message, error) {
-	return s.store.ListMessages(limit, beforeMsgID)
+	msgs, err := s.store.ListMessages(limit, beforeMsgID)
+	if err != nil {
+		return nil, err
+	}
+	s.repairMessageFilePaths(msgs)
+	return msgs, nil
 }
 
 // SearchMessages searches messages via the local store.
 func (s *Service) SearchMessages(query string, limit int) ([]model.Message, error) {
-	return s.store.SearchMessages(query, limit)
+	msgs, err := s.store.SearchMessages(query, limit)
+	if err != nil {
+		return nil, err
+	}
+	s.repairMessageFilePaths(msgs)
+	return msgs, nil
 }
 
 // DownloadFile downloads missing chunks for blobHash concurrently and assembles the verified file.
@@ -1354,6 +1374,16 @@ func (s *Service) loadOrCreateConfig(id model.LocalIdentity) (model.AppConfig, e
 		if strings.TrimSpace(cfg.DownloadDir) == "" && s.opts.DownloadDir != "" {
 			cfg.DownloadDir = s.opts.DownloadDir
 			changed = true
+		} else if relocated, ok := s.relocateLocalPath(cfg.DownloadDir); ok && relocated != cfg.DownloadDir {
+			cfg.DownloadDir = relocated
+			changed = true
+		}
+		if isIOSSandboxPlatform(id.Platform) && strings.TrimSpace(s.opts.DownloadDir) != "" {
+			wantDir := filepath.Clean(s.opts.DownloadDir)
+			if filepath.Clean(strings.TrimSpace(cfg.DownloadDir)) != wantDir {
+				cfg.DownloadDir = wantDir
+				changed = true
+			}
 		}
 		if cfg.DERP.Mode == "" {
 			cfg.DERP = model.DefaultDERPConfig()
@@ -1510,16 +1540,123 @@ func appendUniqueString(slice []string, val string) []string {
 }
 
 func (s *Service) effectiveDownloadDir() string {
-	if d := strings.TrimSpace(s.Config().DownloadDir); d != "" {
-		return d
+	s.mu.RLock()
+	platform := s.identity.Platform
+	cfgDir := strings.TrimSpace(s.cfg.DownloadDir)
+	s.mu.RUnlock()
+
+	if isIOSSandboxPlatform(platform) {
+		if d := strings.TrimSpace(s.opts.DownloadDir); d != "" {
+			return filepath.Clean(d)
+		}
+	}
+	if cfgDir != "" {
+		if relocated, ok := s.relocateLocalPath(cfgDir); ok {
+			return relocated
+		}
+		return cfgDir
 	}
 	if d := strings.TrimSpace(s.opts.DownloadDir); d != "" {
-		return d
+		return filepath.Clean(d)
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if isIOSSandboxPlatform(platform) {
+			return filepath.Join(home, "Documents", "Downloads")
+		}
 		return filepath.Join(home, "Downloads")
 	}
 	return "."
+}
+
+func isIOSSandboxPlatform(platform string) bool {
+	return runtime.GOOS == "ios" || strings.EqualFold(strings.TrimSpace(platform), "ios")
+}
+
+const iosSandboxContainerMarker = "/Containers/Data/Application/"
+
+// splitIOSSandboxContainerPath splits an iOS app data container path such as
+// "/private/var/mobile/Containers/Data/Application/<UUID>/Documents/Downloads"
+// into its container root, container UUID, and container-relative path.
+func splitIOSSandboxContainerPath(p string) (containerRoot, containerID, rel string, ok bool) {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return "", "", "", false
+	}
+	slashed := path.Clean(filepath.ToSlash(trimmed))
+	idx := strings.Index(slashed, iosSandboxContainerMarker)
+	if idx < 0 {
+		return "", "", "", false
+	}
+	prefix := slashed[:idx+len(iosSandboxContainerMarker)]
+	rest := slashed[idx+len(iosSandboxContainerMarker):]
+	if rest == "" {
+		return "", "", "", false
+	}
+	slashIdx := strings.IndexByte(rest, '/')
+	if slashIdx < 0 {
+		containerID = rest
+		rel = ""
+	} else {
+		containerID = rest[:slashIdx]
+		rel = strings.TrimPrefix(rest[slashIdx+1:], "/")
+	}
+	if containerID == "" || containerID == "." || containerID == ".." {
+		return "", "", "", false
+	}
+	return prefix + containerID, containerID, rel, true
+}
+
+// relocateIOSSandboxPath rewrites a stored iOS sandbox path whose container UUID
+// has rotated across app updates to match the container root in currentBase.
+func relocateIOSSandboxPath(storedPath, currentBase string) (string, bool) {
+	_, oldID, oldRel, okOld := splitIOSSandboxContainerPath(storedPath)
+	if !okOld {
+		return storedPath, false
+	}
+	newRoot, newID, _, okNew := splitIOSSandboxContainerPath(currentBase)
+	if !okNew || strings.EqualFold(oldID, newID) {
+		return storedPath, false
+	}
+	relocated := filepath.FromSlash(newRoot)
+	if oldRel != "" {
+		relocated = filepath.Join(relocated, filepath.FromSlash(oldRel))
+	}
+	return filepath.Clean(relocated), true
+}
+
+func (s *Service) currentSandboxContainerHint() string {
+	if _, _, _, ok := splitIOSSandboxContainerPath(s.opts.DownloadDir); ok {
+		return s.opts.DownloadDir
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if _, _, _, ok := splitIOSSandboxContainerPath(home); ok {
+			return home
+		}
+	}
+	return ""
+}
+
+func (s *Service) relocateLocalPath(raw string) (string, bool) {
+	hint := s.currentSandboxContainerHint()
+	if hint == "" {
+		return raw, false
+	}
+	return relocateIOSSandboxPath(raw, hint)
+}
+
+func (s *Service) repairMessageFilePaths(msgs []model.Message) {
+	hint := s.currentSandboxContainerHint()
+	if hint == "" {
+		return
+	}
+	for i := range msgs {
+		if msgs[i].File == nil || strings.TrimSpace(msgs[i].File.LocalPath) == "" {
+			continue
+		}
+		if relocated, ok := relocateIOSSandboxPath(msgs[i].File.LocalPath, hint); ok {
+			msgs[i].File.LocalPath = relocated
+		}
+	}
 }
 
 func expandAndCleanDir(raw string) (string, error) {

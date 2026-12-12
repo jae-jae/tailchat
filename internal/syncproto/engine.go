@@ -819,8 +819,12 @@ func (s *Service) ingestRemoteMessages(msgs []model.Message, fromPeerID string) 
 			blob.LocalPath = "" // Never trust remote filesystem paths.
 
 			if existing, err := s.store.GetFileBlob(blob.BlobHash); err == nil && existing != nil {
-				if isUsableLocalFile(existing.LocalPath, blob.BlobHash) {
-					blob.LocalPath = existing.LocalPath
+				existingPath := existing.LocalPath
+				if relocated, ok := s.relocateLocalPath(existingPath); ok {
+					existingPath = relocated
+				}
+				if isUsableLocalFile(existingPath, blob.BlobHash) {
+					blob.LocalPath = existingPath
 				}
 				for _, seeder := range existing.Seeders {
 					blob.Seeders = appendUniqueString(blob.Seeders, seeder)
@@ -964,8 +968,12 @@ func (s *Service) runDownload(ctx context.Context, blobHash string) error {
 	}
 
 	// Fast path if already complete locally with a usable user-facing path.
-	if isUsableLocalFile(blob.LocalPath, blob.BlobHash) {
-		return s.markBlobComplete(ctx, blob, blob.LocalPath)
+	localCandidate := blob.LocalPath
+	if relocated, ok := s.relocateLocalPath(localCandidate); ok {
+		localCandidate = relocated
+	}
+	if isUsableLocalFile(localCandidate, blob.BlobHash) {
+		return s.markBlobComplete(ctx, blob, localCandidate)
 	}
 	if localPath, ok := s.cas.HasCompleteBlob(blobHash); ok {
 		if isUsableLocalFile(localPath, blob.BlobHash) {

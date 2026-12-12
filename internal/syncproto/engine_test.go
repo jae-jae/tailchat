@@ -2364,3 +2364,162 @@ func TestUpdateConfigThemePersistenceAndNormalization(t *testing.T) {
 		t.Fatalf("unknown Theme = %q, want %q", got, model.ThemeAuto)
 	}
 }
+
+func TestIOSSandboxContainerRotationHealsDownloadDirAndLocalPaths(t *testing.T) {
+	ctx := context.Background()
+	net := newMemNetwork()
+
+	// Simulate an iOS app updated into a brand-new sandbox container UUID while
+	// keeping the existing SQLite database & Documents files from an older UUID.
+	fakeRoot := t.TempDir()
+	newContainer := filepath.Join(fakeRoot, "Containers", "Data", "Application", "NEW-CONTAINER-UUID-2222")
+	newDataDir := filepath.Join(newContainer, "Library", "Application Support", "tailchat")
+	newDLDir := filepath.Join(newContainer, "Documents", "Downloads")
+	if err := os.MkdirAll(newDataDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(newDataDir): %v", err)
+	}
+	if err := os.MkdirAll(newDLDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(newDLDir): %v", err)
+	}
+
+	st, err := store.Open(filepath.Join(newDataDir, "tailchat.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	cas, err := store.NewCAS(filepath.Join(newDataDir, "cas"))
+	if err != nil {
+		t.Fatalf("store.NewCAS: %v", err)
+	}
+
+	staleOldDLDir := "/private/var/mobile/Containers/Data/Application/26828992-3D38-440C-BFC2-34F5D389778A/Documents/Downloads"
+	if err := st.SaveConfig(model.AppConfig{
+		DeviceName:  "My iPhone",
+		DownloadDir: staleOldDLDir,
+		DERP:        model.DefaultDERPConfig(),
+	}); err != nil {
+		t.Fatalf("SaveConfig(stale): %v", err)
+	}
+
+	// Pre-populate a previously downloaded file whose file exists inside the NEW container,
+	// while SQLite still holds the OLD container UUID path.
+	prevContent := []byte("previously downloaded payload")
+	prevHash := model.Blake3Hex(prevContent)
+	newPrevFile := filepath.Join(newDLDir, "Certificates.p12")
+	if err := os.WriteFile(newPrevFile, prevContent, 0o644); err != nil {
+		t.Fatalf("WriteFile(prev): %v", err)
+	}
+	stalePrevFile := filepath.Join(staleOldDLDir, "Certificates.p12")
+	prevBlob := model.FileBlob{
+		BlobHash:   prevHash,
+		FileName:   "Certificates.p12",
+		FileSize:   int64(len(prevContent)),
+		MimeType:   "application/x-pkcs12",
+		ChunkSize:  model.DefaultChunkSize,
+		ChunkCount: 1,
+		LocalPath:  stalePrevFile,
+	}
+	if err := st.UpsertFileBlob(prevBlob); err != nil {
+		t.Fatalf("UpsertFileBlob: %v", err)
+	}
+	if _, err := st.SaveMessage(model.Message{
+		MsgID:          model.NewULID(),
+		AuthorDeviceID: "peer-mac",
+		AuthorName:     "JMac-Studio-4.local",
+		AuthorSeq:      1,
+		Kind:           model.MessageKindFile,
+		BlobHash:       prevHash,
+		CreatedAt:      time.Now().UnixMilli(),
+		File:           &prevBlob,
+	}); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+
+	idGen := func(devName, platform string) (model.LocalIdentity, error) {
+		signPub, signPriv, err := model.GenerateEd25519Keypair()
+		if err != nil {
+			return model.LocalIdentity{}, err
+		}
+		grpPub, grpPriv, err := model.GenerateEd25519Keypair()
+		if err != nil {
+			return model.LocalIdentity{}, err
+		}
+		return model.LocalIdentity{
+			DeviceID:        "dev-ios-" + model.NewULID(),
+			NodePrivateKey:  "priv-ios",
+			PresharedKey:    "psk-ios",
+			SignPublicKey:   signPub,
+			SignPrivateKey:  signPriv,
+			GroupID:         "grp-" + model.NewULID(),
+			GroupPublicKey:  grpPub,
+			GroupPrivateKey: grpPriv,
+			DeviceName:      devName,
+			Platform:        platform,
+			RouteEpoch:      1,
+		}, nil
+	}
+
+	tr := newMemTransport(net)
+	svc, err := syncproto.NewService(st, cas, tr, syncproto.Options{
+		Platform:            "ios",
+		DefaultDeviceName:   "My iPhone",
+		DownloadDir:         newDLDir,
+		AntiEntropyInterval: 5 * time.Second,
+		IdentityGenerator:   idGen,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("svc.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close(context.Background()) })
+
+	// 1. Config.DownloadDir must be healed to the live container's Documents/Downloads and persisted.
+	if got := svc.Config().DownloadDir; got != filepath.Clean(newDLDir) {
+		t.Fatalf("Config().DownloadDir = %q, want %q", got, filepath.Clean(newDLDir))
+	}
+	persistedCfg, err := st.LoadConfig()
+	if err != nil || persistedCfg == nil || persistedCfg.DownloadDir != filepath.Clean(newDLDir) {
+		t.Fatalf("persisted DownloadDir = %+v (err=%v), want %q", persistedCfg, err, filepath.Clean(newDLDir))
+	}
+
+	// 2. ListMessages must return the relocated LocalPath for existing files.
+	msgs, err := svc.ListMessages(10, "")
+	if err != nil || len(msgs) != 1 || msgs[0].File == nil {
+		t.Fatalf("ListMessages: msgs=%+v err=%v", msgs, err)
+	}
+	if msgs[0].File.LocalPath != newPrevFile {
+		t.Fatalf("ListMessages LocalPath = %q, want %q", msgs[0].File.LocalPath, newPrevFile)
+	}
+
+	// 3. ResolveLocalFile must heal & persist the relocated LocalPath directly.
+	resolved, err := svc.ResolveLocalFile(ctx, prevHash)
+	if err != nil {
+		t.Fatalf("ResolveLocalFile: %v", err)
+	}
+	if resolved != newPrevFile {
+		t.Fatalf("ResolveLocalFile = %q, want %q", resolved, newPrevFile)
+	}
+
+	// 4. UpdateConfig with a stale old-UUID DownloadDir from a settings draft must not regress it.
+	draftCfg := svc.Config().Clone()
+	draftCfg.DownloadDir = staleOldDLDir
+	draftCfg.DeviceName = "Renamed iPhone"
+	if err := svc.UpdateConfig(ctx, draftCfg); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	if got := svc.Config().DownloadDir; got != filepath.Clean(newDLDir) {
+		t.Fatalf("after UpdateConfig, DownloadDir = %q, want %q", got, filepath.Clean(newDLDir))
+	}
+
+	// 5. Sending/materializing a new file writes into the live container DownloadDir (never the old UUID).
+	sentMsg, err := svc.SendBytes(ctx, "Wildcard-AdHoc.mobileprovision", "application/octet-stream", []byte("profile-bytes"))
+	if err != nil {
+		t.Fatalf("SendBytes: %v", err)
+	}
+	if sentMsg.File == nil || filepath.Dir(sentMsg.File.LocalPath) != filepath.Clean(newDLDir) {
+		t.Fatalf("expected new file assembled in %q, got %+v", newDLDir, sentMsg.File)
+	}
+}
