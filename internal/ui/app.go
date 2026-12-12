@@ -65,6 +65,7 @@ type App struct {
 	settingsErr        string
 	settingsSaving     bool
 	aiPortInput        string
+	aiPortInit         bool
 	aiPortErr          string
 	aiBusy             bool
 	clearConfirmOpen   bool
@@ -746,6 +747,7 @@ func (a *App) renderHeaderActions(c *mygoui.Context, snap ViewSnapshot) (mygoui.
 			a.settingsSaving = false
 			a.settingsTab = 0
 			a.aiPortInput = strconv.Itoa(snap.Config.EffectiveAIPort())
+			a.aiPortInit = true
 			a.aiPortErr = ""
 			a.aiBusy = false
 			a.clearConfirmOpen = false

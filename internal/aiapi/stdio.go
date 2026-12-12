@@ -36,25 +36,49 @@ func ServeStdioMCP(ctx context.Context, r io.Reader, w io.Writer, opts StdioOpti
 		ver = "dev"
 	}
 
-	br := bufio.NewReaderSize(r, 64*1024)
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			trimmed := bytes.TrimSpace(line)
-			if len(trimmed) > 0 {
-				if writeErr := handleStdioLine(ctx, trimmed, w, ver, resolve); writeErr != nil {
-					return writeErr
-				}
+	type readResult struct {
+		line []byte
+		err  error
+	}
+	lineCh := make(chan readResult, 1)
+	go func() {
+		defer close(lineCh)
+		br := bufio.NewReaderSize(r, 64*1024)
+		for {
+			line, err := br.ReadBytes('\n')
+			select {
+			case lineCh <- readResult{line: line, err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
 			}
 		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case res, ok := <-lineCh:
+			if !ok {
 				return nil
 			}
-			return err
+			if len(res.line) > 0 {
+				trimmed := bytes.TrimSpace(res.line)
+				if len(trimmed) > 0 {
+					if writeErr := handleStdioLine(ctx, trimmed, w, ver, resolve); writeErr != nil {
+						return writeErr
+					}
+				}
+			}
+			if res.err != nil {
+				if errors.Is(res.err, io.EOF) {
+					return nil
+				}
+				return res.err
+			}
 		}
 	}
 }

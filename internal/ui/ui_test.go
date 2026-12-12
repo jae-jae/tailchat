@@ -3018,6 +3018,93 @@ func TestDesktopSettingsAITabFlow(t *testing.T) {
 	}
 }
 
+func TestDesktopSettingsAIPortClearEditAndConflict(t *testing.T) {
+	mock, st, app, tt := newTestApp(t)
+	dataDir := t.TempDir()
+
+	ln1, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("pick port1: %v", err)
+	}
+	port1 := ln1.Addr().(*net.TCPAddr).Port
+	_ = ln1.Close()
+
+	mock.mu.Lock()
+	mock.config.AIPort = port1
+	mock.mu.Unlock()
+	st.RefreshAll()
+
+	mgr := aiapi.NewManager(mock, aiapi.Options{DataDir: dataDir, Version: "1.8.0-test"})
+	t.Cleanup(func() { _ = mgr.Close() })
+	st.SetAIController(mgr)
+
+	// Open Settings and go to AI tab.
+	if err := tt.Click("设置与 DERP"); err != nil {
+		t.Fatalf("open settings: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("AI"); err != nil {
+		t.Fatalf("click AI tab: %v", err)
+	}
+	tt.Frame()
+
+	// 1. Clearing aiPortInput to "" must NOT snap back to activePort on the next frame!
+	app.aiPortInput = ""
+	tt.Frame()
+	if app.aiPortInput != "" {
+		t.Fatalf("clearing aiPortInput snapped back to %q on next frame", app.aiPortInput)
+	}
+
+	// 2. Enable AI on port1 first.
+	if err := tt.Click("启用本地 AI 服务"); err != nil {
+		t.Fatalf("enable AI: %v", err)
+	}
+	tt.Frame()
+	if !st.Snapshot().AIStatus.Running {
+		t.Fatalf("expected AI running on port1=%d", port1)
+	}
+
+	// 3. Invalid port shows inline error without changing config.
+	app.aiPortInput = "80"
+	tt.Frame()
+	if err := tt.Click("应用"); err != nil {
+		t.Fatalf("click Apply (invalid): %v", err)
+	}
+	tt.Frame()
+	if app.aiPortErr == "" {
+		t.Fatalf("expected inline invalid port error")
+	}
+
+	// 4. Busy port persists desired port, cleans stale ai-api.json, and renders red failure badge.
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen blocker: %v", err)
+	}
+	defer blocker.Close()
+	busyPort := blocker.Addr().(*net.TCPAddr).Port
+
+	app.aiPortInput = fmt.Sprintf("%d", busyPort)
+	tt.Frame()
+	if err := tt.Click("应用"); err != nil {
+		t.Fatalf("click Apply (busyPort): %v", err)
+	}
+	tt.Frame()
+
+	snap := st.Snapshot()
+	if snap.Config.AIPort != busyPort {
+		t.Fatalf("expected desired busyPort=%d persisted, got %d", busyPort, snap.Config.AIPort)
+	}
+	if snap.AIStatus.Running || snap.AIStatus.LastError == "" {
+		t.Fatalf("expected stopped error status on conflict, got %+v", snap.AIStatus)
+	}
+	if _, statErr := os.Stat(aiapi.DiscoveryPath(dataDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("stale discovery file must be removed on port conflict, statErr=%v", statErr)
+	}
+	if !tt.HasText("启动失败") {
+		t.Fatalf("expected red failure badge in UI; texts=%v", tt.Texts())
+	}
+}
+
 
 
 

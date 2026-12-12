@@ -458,3 +458,161 @@ func TestServerHotRotateDisableAndPortConflict(t *testing.T) {
 		t.Fatalf("expected clean stopped status, got %+v", st)
 	}
 }
+
+func TestIsLoopbackHostCases(t *testing.T) {
+	valid := []string{
+		"127.0.0.1",
+		"127.0.0.1:19842",
+		"localhost",
+		"LOCALHOST:19842",
+		"[::1]",
+		"[::1]:19842",
+	}
+	for _, h := range valid {
+		if !isLoopbackHost(h) {
+			t.Errorf("isLoopbackHost(%q) = false, want true", h)
+		}
+	}
+	invalid := []string{
+		"",
+		"   ",
+		"0.0.0.0:19842",
+		"192.168.1.5:19842",
+		"evil.example:19842",
+		"::1",
+		"127.0.0.1.evil.example:19842",
+		"[::1",
+	}
+	for _, h := range invalid {
+		if isLoopbackHost(h) {
+			t.Errorf("isLoopbackHost(%q) = true, want false", h)
+		}
+	}
+}
+
+func TestServerSendFileEdgeCasesAndMaxBytesReader(t *testing.T) {
+	dataDir := t.TempDir()
+	sender := &fakeSender{onlinePeers: 1}
+	srv := NewServer(sender, Options{DataDir: dataDir, Version: "1.8.0-test"})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	tok, _ := GenerateToken()
+	port := pickFreePort(t)
+	if err := srv.ApplyConfig(model.AppConfig{AIEnabled: true, AIPort: port, AIToken: tok}); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
+	}
+	st := srv.Status()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	post := func(url, body string) int {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", url, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// 1. Relative file path must be rejected (400).
+	if code := post(st.URL+"/api/v1/send/file", `{"path":"relative/file.txt"}`); code != http.StatusBadRequest {
+		t.Fatalf("relative path status = %d, want 400", code)
+	}
+
+	// 2. Empty path & NUL byte must be rejected (400).
+	if code := post(st.URL+"/api/v1/send/file", `{"path":"   "}`); code != http.StatusBadRequest {
+		t.Fatalf("empty path status = %d, want 400", code)
+	}
+	if code := post(st.URL+"/api/v1/send/file", `{"path":"/tmp/bad\u0000name"}`); code != http.StatusBadRequest {
+		t.Fatalf("NUL path status = %d, want 400", code)
+	}
+
+	// 3. Valid symlink to regular file succeeds; dangling symlink returns 404.
+	tmp := t.TempDir()
+	realFile := filepath.Join(tmp, "target.txt")
+	_ = os.WriteFile(realFile, []byte("ok"), 0o644)
+	goodLink := filepath.Join(tmp, "good-link.txt")
+	if err := os.Symlink(realFile, goodLink); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	goodBody, _ := json.Marshal(SendFileRequest{Path: goodLink})
+	if code := post(st.URL+"/api/v1/send/file", string(goodBody)); code != http.StatusOK {
+		t.Fatalf("valid symlink status = %d, want 200", code)
+	}
+
+	dangling := filepath.Join(tmp, "dangling-link.txt")
+	_ = os.Symlink(filepath.Join(tmp, "nonexistent.txt"), dangling)
+	dangBody, _ := json.Marshal(SendFileRequest{Path: dangling})
+	if code := post(st.URL+"/api/v1/send/file", string(dangBody)); code != http.StatusNotFound {
+		t.Fatalf("dangling symlink status = %d, want 404", code)
+	}
+
+	// 4. MaxBytesReader (>2 MiB JSON body) returns 413 on both REST and MCP endpoints.
+	overBody := `{"text":"` + strings.Repeat("x", MaxRequestBodyBytes+1024) + `"}`
+	if code := post(st.URL+"/api/v1/send/text", overBody); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("REST >2MiB body status = %d, want 413", code)
+	}
+	overMCP := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_text","arguments":{"text":"` + strings.Repeat("x", MaxRequestBodyBytes+1024) + `"}}}`
+	if code := post(st.MCPURL, overMCP); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("MCP >2MiB body status = %d, want 413", code)
+	}
+}
+
+func TestServerConcurrentRequestsDuringHotReload(t *testing.T) {
+	dataDir := t.TempDir()
+	sender := &fakeSender{onlinePeers: 1}
+	srv := NewServer(sender, Options{DataDir: dataDir, Version: "1.8.0-test"})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	tok1, _ := GenerateToken()
+	tok2, _ := GenerateToken()
+	port1 := pickFreePort(t)
+	port2 := pickFreePort(t)
+
+	if err := srv.ApplyConfig(model.AppConfig{AIEnabled: true, AIPort: port1, AIToken: tok1}); err != nil {
+		t.Fatalf("ApplyConfig(initial): %v", err)
+	}
+
+	stopCh := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			c := &http.Client{Timeout: time.Second}
+			for {
+				select {
+				case <-stopCh:
+					return
+				default:
+					st := srv.Status()
+					if !st.Running || st.URL == "" {
+						time.Sleep(2 * time.Millisecond)
+						continue
+					}
+					req, _ := http.NewRequest(http.MethodPost, st.URL+"/api/v1/send/text", strings.NewReader(`{"text":"concurrent"}`))
+					req.Header.Set("Authorization", "Bearer "+st.Token)
+					if resp, err := c.Do(req); err == nil {
+						resp.Body.Close()
+					}
+				}
+			}
+		}(i)
+	}
+
+	// Perform concurrent hot token rotation, port switch, disable, and re-enable under -race.
+	_ = srv.ApplyConfig(model.AppConfig{AIEnabled: true, AIPort: port1, AIToken: tok2})
+	_ = srv.ApplyConfig(model.AppConfig{AIEnabled: true, AIPort: port2, AIToken: tok2})
+	_ = srv.ApplyConfig(model.AppConfig{AIEnabled: false, AIPort: port2, AIToken: tok2})
+	_ = srv.ApplyConfig(model.AppConfig{AIEnabled: true, AIPort: port2, AIToken: tok1})
+
+	close(stopCh)
+	wg.Wait()
+
+	if err := srv.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}

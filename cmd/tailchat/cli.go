@@ -100,7 +100,7 @@ func runSendCLI(args []string, stdin io.Reader, stdout, stderr io.Writer, defaul
 		return 1
 	}
 	client := aiapi.NewClient(info)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
 	var results []*aiapi.SendResult

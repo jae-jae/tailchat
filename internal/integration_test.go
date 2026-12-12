@@ -4,11 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
+	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"tailchat/internal/aiapi"
 	"tailchat/internal/model"
 	"tailchat/internal/store"
 	"tailchat/internal/syncproto"
@@ -261,5 +267,140 @@ func TestFullStackThreeNodeEndToEnd(t *testing.T) {
 			}
 		}
 		return false
+	})
+}
+
+func TestFullStackDesktopAIIntegrationSyncsToPairedPhone(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// Build the real cmd/tailchat binary once for CLI + stdio MCP end-to-end execution.
+	binPath := filepath.Join(tmp, "tailchat")
+	if out, err := exec.Command("go", "build", "-o", binPath, "../cmd/tailchat").CombinedOutput(); err != nil {
+		t.Fatalf("build cmd/tailchat: %v\n%s", err, string(out))
+	}
+
+	memNet := transport.NewMemNetwork()
+	desktop := startNode(t, memNet, "MacStudio", "macos", filepath.Join(tmp, "desktop"), model.DefaultAutoDownloadDesktopBytes)
+	defer desktop.stop(t)
+	phone := startNode(t, memNet, "iPhone 17 Pro", "ios", filepath.Join(tmp, "phone"), model.DefaultAutoDownloadDesktopBytes)
+	defer phone.stop(t)
+
+	// Pair phone with desktop.
+	pairCode, _, err := desktop.svc.CreatePairingCode(ctx, 120)
+	if err != nil {
+		t.Fatalf("CreatePairingCode: %v", err)
+	}
+	if err := phone.svc.JoinWithPairingCode(ctx, pairCode); err != nil {
+		t.Fatalf("JoinWithPairingCode: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "desktop sees phone online", func() bool {
+		for _, st := range desktop.svc.PeerStatuses() {
+			if st.Connected {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Start real aiapi.Manager on desktop.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("pick port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	mgr := aiapi.NewManager(desktop.svc, aiapi.Options{DataDir: desktop.dataDir, Version: "1.8.0-e2e"})
+	defer mgr.Close()
+	if err := mgr.SetPort(ctx, port); err != nil {
+		t.Fatalf("SetPort: %v", err)
+	}
+	if err := mgr.SetEnabled(ctx, true); err != nil {
+		t.Fatalf("SetEnabled: %v", err)
+	}
+	st := mgr.Status()
+	if !st.Running || st.Token == "" {
+		t.Fatalf("AI manager not running: %+v", st)
+	}
+
+	// 1. Real CLI `tailchat send` text.
+	if out, err := exec.Command(binPath, "send", "--data-dir", desktop.dataDir, "--json", "Hello phone from AI CLI").CombinedOutput(); err != nil {
+		t.Fatalf("CLI send text failed: %v\n%s", err, string(out))
+	}
+
+	// 2. Real CLI `tailchat send -f` file.
+	sampleFile := filepath.Join(tmp, "ai-report.txt")
+	sampleBytes := []byte("AI-generated report synced via TailChat P2P")
+	if err := os.WriteFile(sampleFile, sampleBytes, 0o644); err != nil {
+		t.Fatalf("write sample file: %v", err)
+	}
+	if out, err := exec.Command(binPath, "send", "--data-dir", desktop.dataDir, "--json", "-f", sampleFile).CombinedOutput(); err != nil {
+		t.Fatalf("CLI send file failed: %v\n%s", err, string(out))
+	}
+
+	// 3. Real CLI `tailchat mcp` stdio proxy.
+	mcpIn := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"e2e","version":"1.0"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_text","arguments":{"text":"Hello phone from stdio MCP"}}}`,
+	}, "\n") + "\n"
+	mcpCmd := exec.Command(binPath, "mcp", "--data-dir", desktop.dataDir)
+	mcpCmd.Stdin = strings.NewReader(mcpIn)
+	var mcpOut, mcpErr bytes.Buffer
+	mcpCmd.Stdout = &mcpOut
+	mcpCmd.Stderr = &mcpErr
+	if err := mcpCmd.Run(); err != nil {
+		t.Fatalf("CLI mcp failed: %v\nstderr=%s", err, mcpErr.String())
+	}
+	if strings.Contains(mcpOut.String(), `"isError":true`) {
+		t.Fatalf("stdio MCP returned error: %s", mcpOut.String())
+	}
+
+	// 4. Direct Streamable HTTP POST /mcp.
+	req, _ := http.NewRequest(http.MethodPost, st.MCPURL, strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"send_text","arguments":{"text":"Hello phone from HTTP MCP"}}}`))
+	req.Header.Set("Authorization", "Bearer "+st.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("HTTP /mcp failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP /mcp status = %d, want 200", resp.StatusCode)
+	}
+	var rpcResp struct {
+		Result struct {
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil || rpcResp.Result.IsError {
+		t.Fatalf("HTTP /mcp error: err=%v resp=%+v", err, rpcResp)
+	}
+
+	// 5. Verify paired phone received all 4 items AND downloaded the file intact!
+	waitUntil(t, 8*time.Second, "phone receives all 4 AI-sent messages and file", func() bool {
+		msgs, err := phone.svc.ListMessages(20, "")
+		if err != nil || len(msgs) < 4 {
+			return false
+		}
+		var sawCLI, sawStdio, sawHTTP, sawFile bool
+		for _, m := range msgs {
+			switch m.TextBody {
+			case "Hello phone from AI CLI":
+				sawCLI = true
+			case "Hello phone from stdio MCP":
+				sawStdio = true
+			case "Hello phone from HTTP MCP":
+				sawHTTP = true
+			}
+			if m.Kind == model.MessageKindFile && m.File != nil && m.File.FileName == "ai-report.txt" {
+				if localPath, err := phone.svc.ResolveLocalFile(ctx, m.BlobHash); err == nil && localPath != "" {
+					if data, err := os.ReadFile(localPath); err == nil && bytes.Equal(data, sampleBytes) {
+						sawFile = true
+					}
+				}
+			}
+		}
+		return sawCLI && sawStdio && sawHTTP && sawFile
 	})
 }

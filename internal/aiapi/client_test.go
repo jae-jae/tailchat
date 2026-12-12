@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"tailchat/internal/model"
 )
@@ -135,5 +140,56 @@ func TestStdioMCPOnlineAndOffline(t *testing.T) {
 	}
 	if resp.ID != 10 || resp.Result.IsError || len(sender.sentTexts) != 1 || sender.sentTexts[0] != "online via stdio" {
 		t.Fatalf("unexpected online stdio result: resp=%+v sentTexts=%v", resp, sender.sentTexts)
+	}
+}
+
+func TestClientTimeoutDoesNotReportOffline(t *testing.T) {
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(500 * time.Millisecond):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
+	}))
+	defer slowSrv.Close()
+
+	client := NewClient(DiscoveryInfo{URL: slowSrv.URL, MCPURL: slowSrv.URL + "/mcp", Token: "tc_test"})
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+
+	_, err := client.SendText(ctx, "slow request")
+	if err == nil {
+		t.Fatal("expected timeout error, got nil")
+	}
+	if errors.Is(err, ErrOffline) {
+		t.Fatalf("timeout error was falsely wrapped as ErrOffline: %v", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got: %v", err)
+	}
+}
+
+func TestStdioMCPExitsPromptlyOnContextCancel(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	defer pr.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		var out bytes.Buffer
+		done <- ServeStdioMCP(ctx, pr, &out, StdioOptions{DataDir: t.TempDir(), Version: "1.8.0"})
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ServeStdioMCP returned error on cancel: %v", err)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("ServeStdioMCP hung on open stdin after context cancellation")
 	}
 }

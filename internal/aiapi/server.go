@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -96,8 +97,6 @@ func (s *Server) ApplyConfig(cfg model.AppConfig) error {
 		s.mu.RUnlock()
 		return errors.New("aiapi: server closed")
 	}
-	curRunning := s.running
-	curPort := s.port
 	s.mu.RUnlock()
 
 	port := cfg.EffectiveAIPort()
@@ -135,8 +134,9 @@ func (s *Server) ApplyConfig(cfg model.AppConfig) error {
 	}
 
 	// Fast path: already running on the same port -> rotate token in place without dropping connections.
-	if curRunning && curPort == port {
-		s.mu.Lock()
+	// Re-check s.running && s.port == port inside s.mu.Lock() (while holding s.opMu).
+	s.mu.Lock()
+	if s.running && s.port == port && s.httpSrv != nil {
 		s.enabled = true
 		s.token = token
 		s.lastErr = ""
@@ -154,6 +154,7 @@ func (s *Server) ApplyConfig(cfg model.AppConfig) error {
 		s.emitChange(st)
 		return nil
 	}
+	s.mu.Unlock()
 
 	// Switching ports or starting fresh: stop any previous listener before binding the target port.
 	s.stopListener()
@@ -178,7 +179,7 @@ func (s *Server) ApplyConfig(cfg model.AppConfig) error {
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
+		WriteTimeout:      0, // No fixed write timeout so multi-GB BLAKE3 file ingest completes.
 		IdleTimeout:       60 * time.Second,
 	}
 
@@ -195,19 +196,23 @@ func (s *Server) ApplyConfig(cfg model.AppConfig) error {
 
 	go func(srv *http.Server, l net.Listener) {
 		if serveErr := srv.Serve(l); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			s.opMu.Lock()
+			defer s.opMu.Unlock()
+
 			s.mu.Lock()
-			if s.httpSrv == srv {
-				s.running = false
-				s.lastErr = serveErr.Error()
-				s.ln = nil
-				s.httpSrv = nil
-				snap := s.statusLocked()
+			if s.httpSrv != srv {
 				s.mu.Unlock()
-				_ = RemoveDiscovery(s.dataDir)
-				s.emitChange(snap)
 				return
 			}
+			s.running = false
+			s.lastErr = serveErr.Error()
+			s.ln = nil
+			s.httpSrv = nil
+			snap := s.statusLocked()
 			s.mu.Unlock()
+
+			_ = RemoveDiscovery(s.dataDir)
+			s.emitChange(snap)
 		}
 	}(httpSrv, ln)
 
@@ -438,6 +443,9 @@ func (s *Server) doSendFile(ctx context.Context, rawPath string) (*SendResult, i
 	}
 	if strings.ContainsRune(p, '\x00') {
 		return nil, http.StatusBadRequest, errors.New("invalid file path")
+	}
+	if !filepath.IsAbs(p) {
+		return nil, http.StatusBadRequest, errors.New("file path must be absolute")
 	}
 	info, err := os.Stat(p)
 	if err != nil {

@@ -1631,8 +1631,9 @@ func (a *App) renderSettingsAITab(c *mygoui.Context, snap ViewSnapshot, t uiStri
 	if strings.TrimSpace(snap.AIStatus.Token) != "" {
 		activeToken = strings.TrimSpace(snap.AIStatus.Token)
 	}
-	if a.aiPortInput == "" {
+	if !a.aiPortInit {
 		a.aiPortInput = strconv.Itoa(activePort)
+		a.aiPortInit = true
 	}
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", activePort)
 	mcpURL := baseURL + "/mcp"

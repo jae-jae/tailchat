@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -75,7 +76,12 @@ func NewClient(info DiscoveryInfo) *Client {
 		MCPURL:  mcpURL,
 		Token:   strings.TrimSpace(info.Token),
 		HTTPClient: &http.Client{
-			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				DialContext: (&net.Dialer{
+					Timeout: 5 * time.Second,
+				}).DialContext,
+				ResponseHeaderTimeout: 0, // Allow large-file BLAKE3 ingest to complete under caller ctx.
+			},
 		},
 	}
 }
@@ -84,7 +90,27 @@ func (c *Client) httpClient() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout: 5 * time.Second,
+			}).DialContext,
+		},
+	}
+}
+
+func wrapTransportErr(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Errorf("request timed out: %w", err)
+	}
+	return fmt.Errorf("%w: %v", ErrOffline, err)
 }
 
 // SendText sends a text message to the running TailChat desktop app.
@@ -122,7 +148,7 @@ func (c *Client) postSend(ctx context.Context, endpoint string, payload any) (*S
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrOffline, err)
+		return nil, wrapTransportErr(ctx, err)
 	}
 	defer resp.Body.Close()
 
@@ -156,7 +182,7 @@ func (c *Client) ForwardMCP(ctx context.Context, rawReq []byte) ([]byte, int, er
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", ErrOffline, err)
+		return nil, 0, wrapTransportErr(ctx, err)
 	}
 	defer resp.Body.Close()
 
