@@ -142,7 +142,7 @@ func TestServerRESTAndSecurity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDiscovery: %v", err)
 	}
-	if disc.URL != fmt.Sprintf("http://127.0.0.1:%d", port) || disc.Token != tok || disc.Port != port {
+	if disc.URL != fmt.Sprintf("http://127.0.0.1:%d", port) || disc.Token != tok || disc.Port != port || !filepath.IsAbs(disc.CLIPath) {
 		t.Fatalf("unexpected discovery info: %+v", disc)
 	}
 

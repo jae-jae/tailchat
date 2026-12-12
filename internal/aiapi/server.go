@@ -279,12 +279,14 @@ func (s *Server) writeCurrentDiscovery(st Status) error {
 	if s.dataDir == "" {
 		return nil
 	}
+	cliPath, _ := os.Executable()
 	return WriteDiscovery(s.dataDir, DiscoveryInfo{
 		URL:       st.URL,
 		MCPURL:    st.MCPURL,
 		Token:     st.Token,
 		Port:      st.Port,
 		PID:       os.Getpid(),
+		CLIPath:   strings.TrimSpace(cliPath),
 		UpdatedAt: time.Now().UnixMilli(),
 	})
 }

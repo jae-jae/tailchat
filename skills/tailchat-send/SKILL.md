@@ -13,57 +13,88 @@ Use this skill to push text messages or local files into a running **TailChat** 
 
 1. **TailChat desktop** is running on this machine.
 2. **Settings → AI → Enable local AI service** is turned on.
-   - Default loopback endpoint: `http://127.0.0.1:19842`
-   - Runtime discovery file (`0600`, auto-updated when enabled or token rotated):
+   - When enabled, TailChat writes an owner-only (`0600`) runtime discovery file `ai-api.json` at the OS standard config directory (auto-updated whenever the port or token changes):
      - **macOS:** `~/Library/Application Support/tailchat/ai-api.json`
      - **Linux:** `~/.config/tailchat/ai-api.json` (or `$XDG_CONFIG_HOME/tailchat/ai-api.json`)
      - **Windows:** `%APPDATA%\tailchat\ai-api.json`
+   - Contents include `url`, `mcp_url`, `token`, `port`, `pid`, and `cli_path`.
 
-## Option 1: MCP Tools (if `tailchat` MCP server is connected)
+## Option 1: MCP Tools (if `tailchat` MCP server is already connected)
 
 - **Send text:** call `send_text` with `{"text": "..."}`
 - **Send local file:** call `send_file` with `{"path": "/absolute/path/to/file"}`
 
-## Option 2: CLI (`tailchat send`, macOS / Linux)
+## Option 2: Local Loopback HTTP API via `ai-api.json` (Preferred Universal Method — macOS / Linux / Windows)
 
-The CLI automatically reads `url` and `token` from `ai-api.json` (no manual token setup needed). Check `tailchat` on `$PATH` or `/Applications/TailChat.app/Contents/MacOS/tailchat` on macOS:
+No CLI path or `$PATH` lookup required. Read `url` and `token` dynamically from `ai-api.json` at runtime (never hardcode the bearer token):
+
+### macOS / Linux (`curl` + `python3`)
 
 ```bash
-# Send text
-tailchat send "Build finished and verified."
+# Locate ai-api.json (macOS or Linux)
+if [ -f "$HOME/Library/Application Support/tailchat/ai-api.json" ]; then
+  DISC="$HOME/Library/Application Support/tailchat/ai-api.json"
+else
+  DISC="${XDG_CONFIG_HOME:-$HOME/.config}/tailchat/ai-api.json"
+fi
 
-# Pipe multi-line text or Markdown from stdin
-cat release-notes.md | tailchat send -
+# Send text (safely JSON-encoded via python3)
+python3 - "$DISC" "Hello from AI" <<'PY'
+import json, sys, urllib.request
+cfg = json.load(open(sys.argv[1]))
+body = json.dumps({"text": sys.argv[2]}).encode("utf-8")
+req = urllib.request.Request(
+    cfg["url"] + "/api/v1/send/text",
+    data=body,
+    headers={"Authorization": "Bearer " + cfg["token"], "Content-Type": "application/json"},
+)
+with urllib.request.urlopen(req) as resp:
+    print(resp.read().decode("utf-8"))
+PY
 
-# Send one or more local files (relative paths are resolved automatically)
-tailchat send -f ./dist/app.apk
-tailchat send -f ./report.pdf -f ./screenshot.png
-
-# Structured JSON output
-tailchat send --json "Hello from AI"
+# Send an existing regular file (resolves to absolute path automatically)
+python3 - "$DISC" "./report.pdf" <<'PY'
+import json, os, sys, urllib.request
+cfg = json.load(open(sys.argv[1]))
+body = json.dumps({"path": os.path.abspath(sys.argv[2])}).encode("utf-8")
+req = urllib.request.Request(
+    cfg["url"] + "/api/v1/send/file",
+    data=body,
+    headers={"Authorization": "Bearer " + cfg["token"], "Content-Type": "application/json"},
+)
+with urllib.request.urlopen(req) as resp:
+    print(resp.read().decode("utf-8"))
+PY
 ```
 
-## Option 3: Local Loopback HTTP API (macOS / Linux / Windows)
+### Windows (PowerShell)
 
-Read `url` and `token` dynamically from `ai-api.json` (never hardcode the bearer token in scripts or skills):
-
-```bash
-# Example on macOS (adjust ai-api.json path on Linux/Windows)
-DISC="$HOME/Library/Application Support/tailchat/ai-api.json"
-API_URL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["url"])' "$DISC")
-API_TOKEN=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$DISC")
+```powershell
+$cfg = Get-Content "$env:APPDATA\tailchat\ai-api.json" -Raw | ConvertFrom-Json
+$headers = @{ Authorization = "Bearer $($cfg.token)" }
 
 # Send text
-curl -sS -X POST "$API_URL/api/v1/send/text" \
-  -H "Authorization: Bearer $API_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"text":"Hello from AI"}'
+Invoke-RestMethod -Method Post -Uri "$($cfg.url)/api/v1/send/text" `
+  -Headers $headers -ContentType "application/json; charset=utf-8" `
+  -Body (@{ text = "Hello from AI" } | ConvertTo-Json -Compress)
 
-# Send an existing regular file (absolute path required)
-curl -sS -X POST "$API_URL/api/v1/send/file" \
-  -H "Authorization: Bearer $API_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"path":"/absolute/path/to/file.pdf"}'
+# Send local file (absolute path required)
+$absPath = (Resolve-Path ".\report.pdf").Path
+Invoke-RestMethod -Method Post -Uri "$($cfg.url)/api/v1/send/file" `
+  -Headers $headers -ContentType "application/json; charset=utf-8" `
+  -Body (@{ path = $absPath } | ConvertTo-Json -Compress)
+```
+
+## Option 3: CLI via `cli_path` from `ai-api.json` (macOS / Linux)
+
+The running desktop app records its own executable path in `ai-api.json` under `cli_path`, so you never have to guess where TailChat is installed:
+
+```bash
+CLI=$(python3 -c 'import json,os,sys; p=os.path.expanduser("~/Library/Application Support/tailchat/ai-api.json"); p=p if os.path.exists(p) else os.path.expanduser("~/.config/tailchat/ai-api.json"); print(json.load(open(p)).get("cli_path","tailchat"))')
+
+"$CLI" send "Build finished and verified."
+cat release-notes.md | "$CLI" send -
+"$CLI" send -f ./dist/app.apk
 ```
 
 ## Troubleshooting

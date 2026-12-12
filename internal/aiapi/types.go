@@ -61,6 +61,7 @@ type DiscoveryInfo struct {
 	Token     string `json:"token"`
 	Port      int    `json:"port"`
 	PID       int    `json:"pid"`
+	CLIPath   string `json:"cli_path,omitempty"`
 	UpdatedAt int64  `json:"updated_at"`
 }
 
