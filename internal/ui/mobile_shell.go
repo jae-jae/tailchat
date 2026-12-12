@@ -171,8 +171,9 @@ func (a *App) renderMobileTransferScreen(
 	a.renderMobileTransferTab(c, snap, p, ms, top, bottom, sideInset, keyboardOpen)
 
 	searchVisible := a.searchOpen || a.searchInput != ""
+	updateBannerVisible := a.isAndroidUpdateUI() && snap.Update.BannerVisible() && !searchVisible
 	topEdgeH := top + 62
-	if searchVisible {
+	if searchVisible || updateBannerVisible {
 		topEdgeH = top + 110
 	}
 	a.renderMobileScrollEdge(c, p, true, topEdgeH)
@@ -186,8 +187,95 @@ func (a *App) renderMobileTransferScreen(
 	a.renderMobileTopBar(c, snap, p, ms, top, sideInset)
 	if searchVisible {
 		a.renderMobileSearchBar(c, snap, p, ms, top, sideInset)
+	} else if updateBannerVisible {
+		a.renderMobileAndroidUpdateBanner(c, snap, p, ms, top, sideInset)
 	}
 	a.renderMobileComposer(c, snap, p, ms, bottom, sideInset, keyboardOpen)
+}
+
+func (a *App) renderMobileAndroidUpdateBanner(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, top, sideInset float32) {
+	up := snap.Update
+	t := tr(snap.Locale)
+
+	label := fmt.Sprintf(ms.UpdateBannerAvailF, up.LatestVersion)
+	if up.Installing {
+		if up.ProgressTotal > 0 {
+			label = fmt.Sprintf(t.InstallingUpdatePctF, int(up.Progress()*100))
+		} else {
+			label = t.InstallingUpdate
+		}
+	} else if up.NeedsInstallPermission {
+		label = ms.UpdatePermHint
+	}
+
+	banner := mygoui.Row(c.Key("mobile-android-update-banner")).
+		Absolute().
+		Top(top+56).
+		Left(sideInset).
+		Right(sideInset).
+		MinHeight(42).
+		Padding(6, 8, 6, 14).
+		Gap(8).
+		AlignItems(mygoui.Center)
+	a.applyMobileChrome(banner, p, 21, false)
+	banner.Children(func() {
+		mygoui.Icon(c, mobileIconDownloadUpdate).Size(15, 15).TextColor(p.Accent)
+		mygoui.Text(c, label).
+			Grow(1).
+			MinWidth(0).
+			FontSize(12.5).
+			FontWeight(550).
+			TextColor(p.Ink).
+			SingleLine()
+
+		actionLabel := ms.UpdateInstallBtn
+		if up.Installing {
+			actionLabel = fmt.Sprintf("%d%%", int(up.Progress()*100))
+		} else if !up.CanAutoInstall {
+			actionLabel = ms.UpdateDownloadBtn
+		}
+		actionBtn := mygoui.ButtonBase(c.Key("mobile-banner-update-btn")).
+			Height(30).
+			Padding(0, 12).
+			Radius(15).
+			Background(p.Accent).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Shrink(0).
+			Label(actionLabel)
+		actionBtn.Children(func() {
+			mygoui.Text(c, actionLabel).
+				FontSize(12).
+				FontWeight(600).
+				TextColor(mygoui.Hex("#FFFFFF")).
+				NoWrap()
+		})
+		if !up.Installing {
+			actionBtn.Cursor(mygoui.CursorPointer)
+			if actionBtn.Clicked() {
+				if up.CanAutoInstall {
+					a.state.InstallUpdate(context.Background())
+				} else if u := strings.TrimSpace(up.ReleaseURL); u != "" && a.openExternalURL != nil {
+					_ = a.openExternalURL(u)
+				}
+			}
+		}
+
+		dismissBtn := mygoui.ButtonBase(c.Key("mobile-banner-update-dismiss")).
+			Size(28, 28).
+			Radius(14).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Cursor(mygoui.CursorPointer).
+			Shrink(0).
+			Label(t.DismissUpdate)
+		dismissBtn.Children(func() {
+			mygoui.Icon(c, iconX).Size(13, 13).TextColor(p.InkMuted)
+		})
+		if dismissBtn.Clicked() {
+			a.state.DismissUpdate()
+		}
+	})
 }
 
 func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, top, sideInset float32) {

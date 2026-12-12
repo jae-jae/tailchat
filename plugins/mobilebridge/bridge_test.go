@@ -19,9 +19,11 @@ type fakeNative struct {
 	available bool
 	calls     []string
 	handlers  map[string]func([]byte)
-	outbox    []SharePayload
-	scanReply scanQRCodeReply
-	scanErr   error
+	outbox       []SharePayload
+	scanReply    scanQRCodeReply
+	scanErr      error
+	installReply installAPKReply
+	installErr   error
 }
 
 func newFakeNative(available bool) *fakeNative {
@@ -49,6 +51,18 @@ func (f *fakeNative) Call(_ context.Context, method string, args, reply any) err
 		}
 		if reply != nil {
 			raw, err := json.Marshal(f.scanReply)
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(raw, reply)
+		}
+	}
+	if method == "installAPK" {
+		if f.installErr != nil {
+			return f.installErr
+		}
+		if reply != nil {
+			raw, err := json.Marshal(f.installReply)
 			if err != nil {
 				return err
 			}
@@ -411,4 +425,28 @@ func TestScanQRCodeNativeErrors(t *testing.T) {
 			t.Fatalf("unexpected error message: %v", err)
 		}
 	})
+}
+
+func TestInstallAPK(t *testing.T) {
+	// Unavailable on desktop.
+	natOff := newFakeNative(false)
+	if _, err := installAPKWith(context.Background(), natOff, "/cache/tailchat-1.8.0.apk"); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("expected ErrUnsupported when unavailable, got %v", err)
+	}
+
+	// Needs unknown-sources install permission.
+	natPerm := newFakeNative(true)
+	natPerm.installReply = installAPKReply{NeedsPermission: true, Launched: false}
+	needsPerm, err := installAPKWith(context.Background(), natPerm, "/cache/tailchat-1.8.0.apk")
+	if err != nil || !needsPerm {
+		t.Fatalf("expected (true, nil), got (%v, %v)", needsPerm, err)
+	}
+
+	// Launched Android PackageInstaller cleanly.
+	natOK := newFakeNative(true)
+	natOK.installReply = installAPKReply{NeedsPermission: false, Launched: true}
+	needsPerm, err = installAPKWith(context.Background(), natOK, "/cache/tailchat-1.8.0.apk")
+	if err != nil || needsPerm {
+		t.Fatalf("expected (false, nil), got (%v, %v)", needsPerm, err)
+	}
 }

@@ -329,7 +329,7 @@ func Run(api model.AppAPI, onReady func()) error {
 			})
 		})
 
-		if isDesktopPlatform() {
+		if isDesktopPlatform() || runtime.GOOS == "android" {
 			go func() {
 				select {
 				case <-time.After(3 * time.Second):

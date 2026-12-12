@@ -11,6 +11,7 @@ import (
 
 	"tailchat/internal/model"
 	"tailchat/internal/updater"
+	"tailchat/plugins/mobilebridge"
 )
 
 // ViewSnapshot is an immutable point-in-time copy of UI state for lock-free rendering.
@@ -77,6 +78,7 @@ func NewState(api model.AppAPI) *State {
 		transfers: make(map[string]model.TransferTask),
 	}
 	s.updater = updater.NewManager(updater.Options{
+		InstallAPK: mobilebridge.InstallAPK,
 		OnChange: func(updater.Status) {
 			s.notifyInvalidate()
 		},
@@ -531,6 +533,11 @@ func (s *State) InstallUpdate(ctx context.Context) {
 		if err := mgr.InstallAndRelaunch(ctx); err != nil {
 			t := tr(s.Locale())
 			s.SetToast(t.UpdateInstallFailPref+err.Error(), true)
+			return
+		}
+		if mgr.Status().NeedsInstallPermission {
+			t := tr(s.Locale())
+			s.SetToast(t.UpdateAllowInstallPerm, false)
 		}
 	}()
 }

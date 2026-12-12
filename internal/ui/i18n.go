@@ -459,8 +459,9 @@ type uiStrings struct {
 	NoReleaseNotes        string
 	InstallingUpdate      string
 	InstallingUpdatePctF  string
-	UpdateCheckFailedPref string
-	UpdateInstallFailPref string
+	UpdateCheckFailedPref  string
+	UpdateInstallFailPref  string
+	UpdateAllowInstallPerm string
 	DismissUpdate         string
 	OpenURLFailPref       string
 
@@ -720,8 +721,9 @@ var stringsEN = uiStrings{
 	NoReleaseNotes:        "Includes new features and stability improvements.",
 	InstallingUpdate:      "Downloading & installing update…",
 	InstallingUpdatePctF:  "Downloading update… %d%%",
-	UpdateCheckFailedPref: "Update check failed: ",
-	UpdateInstallFailPref: "Update failed: ",
+	UpdateCheckFailedPref:  "Update check failed: ",
+	UpdateInstallFailPref:  "Update failed: ",
+	UpdateAllowInstallPerm: "Allow 'Install unknown apps' for TailChat, then tap Update again",
 	DismissUpdate:         "Dismiss",
 	OpenURLFailPref:       "Failed to open link: ",
 
@@ -980,8 +982,9 @@ var stringsZH = uiStrings{
 	NoReleaseNotes:        "包含新特性与稳定性优化。",
 	InstallingUpdate:      "正在下载并安装更新…",
 	InstallingUpdatePctF:  "正在下载更新… %d%%",
-	UpdateCheckFailedPref: "检查更新失败：",
-	UpdateInstallFailPref: "安装更新失败：",
+	UpdateCheckFailedPref:  "检查更新失败：",
+	UpdateInstallFailPref:  "安装更新失败：",
+	UpdateAllowInstallPerm: "请开启「允许安装未知应用」权限后再次点击更新",
 	DismissUpdate:         "暂不提醒",
 	OpenURLFailPref:       "无法打开链接：",
 

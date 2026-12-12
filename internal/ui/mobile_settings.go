@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	mygoui "github.com/egoist/mygo/ui"
@@ -24,8 +25,9 @@ var (
 	mobileIconPencil       = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>`))
 	mobileIconGlobe        = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>`))
 	mobileIconGitRepo      = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>`))
-	mobileIconBugFeedback  = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v4"/><path d="M12 15h.01"/></svg>`))
-	mobileIconExternalLink = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`))
+	mobileIconBugFeedback    = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v4"/><path d="M12 15h.01"/></svg>`))
+	mobileIconExternalLink   = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`))
+	mobileIconDownloadUpdate = mygoui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`))
 )
 
 type mobileSettingsSyncKey struct{ app *App }
@@ -115,6 +117,14 @@ func (a *App) renderMobileSettingsTab(c *mygoui.Context, snap ViewSnapshot, p *z
 					a.renderMobileSettingsSectionLabel(c, p, mt.DataSection)
 					a.renderMobileDataSettingsCard(c, p, mt)
 				})
+
+				// 4b. Android-only In-App Software Update (strictly hidden on iOS)
+				if a.isAndroidUpdateUI() {
+					mygoui.Column(c).FillWidth().Gap(8).Children(func() {
+						a.renderMobileSettingsSectionLabel(c, p, mt.UpdateSection)
+						a.renderMobileUpdateCard(c, snap, p, t, mt)
+					})
+				}
 
 				// 5. About & Feedback (Project Homepage, GitHub Repo, GitHub Issues)
 				mygoui.Column(c).FillWidth().Gap(8).Children(func() {
@@ -642,6 +652,152 @@ func (a *App) renderMobileDataSettingsCard(c *mygoui.Context, p *zenPalette, mt 
 				})
 			if clearRow.Clicked() {
 				a.mobile.clearSheetOpen = true
+			}
+		})
+}
+
+func (a *App) renderMobileUpdateCard(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, t uiStrings, mt mobileStrings) {
+	up := snap.Update
+	curVer := strings.TrimSpace(up.CurrentVersion)
+	if curVer == "" {
+		curVer = updater.FallbackVersion
+	}
+
+	subtitle := "v" + curVer
+	subColor := p.InkMuted
+	switch {
+	case up.Installing:
+		pct := int(up.Progress() * 100)
+		if up.ProgressTotal > 0 {
+			subtitle = fmt.Sprintf(t.InstallingUpdatePctF, pct)
+		} else {
+			subtitle = t.InstallingUpdate
+		}
+		subColor = p.Accent
+	case up.NeedsInstallPermission:
+		subtitle = mt.UpdatePermHint
+		subColor = p.Accent
+	case up.Checking:
+		subtitle = t.CheckingUpdates
+		subColor = p.Accent
+	case up.Available && up.LatestVersion != "":
+		subtitle = fmt.Sprintf(mt.UpdateBannerAvailF, up.LatestVersion)
+		subColor = p.Accent
+	case up.LastError != "":
+		subtitle = up.LastError
+		subColor = p.Danger
+	case up.UpToDate:
+		subtitle = "v" + curVer + " · " + t.UpToDate
+		subColor = p.DirectText
+	}
+
+	mygoui.Column(c.Key("mobile-settings-update")).
+		FillWidth().
+		Radius(22).
+		Background(p.Surface).
+		Border(1, p.Border).
+		Padding(14, 16).
+		Gap(10).
+		Children(func() {
+			mygoui.Row(c).
+				FillWidth().
+				Gap(12).
+				AlignItems(mygoui.Center).
+				Children(func() {
+					a.renderMobileSettingsIconBadge(c, mobileIconDownloadUpdate, p.AccentSoft, p.Accent)
+					mygoui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						mygoui.Text(c, mt.UpdateTitle).
+							FontSize(14.5).
+							FontWeight(550).
+							TextColor(p.Ink).
+							SingleLine()
+						mygoui.Text(c, subtitle).
+							FontSize(12).
+							TextColor(subColor).
+							Wrap()
+					})
+
+					btnLabel := mt.UpdateCheckBtn
+					primary := false
+					disabled := up.Checking || up.Installing
+					if up.Installing {
+						btnLabel = fmt.Sprintf("%d%%", int(up.Progress()*100))
+						primary = true
+					} else if up.Available {
+						if up.CanAutoInstall {
+							btnLabel = mt.UpdateInstallBtn
+						} else {
+							btnLabel = mt.UpdateDownloadBtn
+						}
+						primary = true
+					}
+
+					btn := mygoui.ButtonBase(c.Key("mobile-btn-update-action"))
+					btnBg := p.InputFill
+					btnFg := p.Ink
+					if primary {
+						btnBg = p.Accent
+						btnFg = mygoui.Hex("#FFFFFF")
+					}
+					if disabled {
+						btnBg = p.TimeChipBg
+						btnFg = p.InkMuted
+					} else if btn.Pressed() {
+						if primary {
+							btnBg = p.AccentHover
+						} else {
+							btnBg = p.SurfaceHover
+						}
+					}
+					btn.Height(34).
+						Padding(0, 14).
+						Radius(17).
+						Background(btnBg).
+						Justify(mygoui.Center).
+						AlignItems(mygoui.Center).
+						Shrink(0).
+						Label(btnLabel).
+						Children(func() {
+							mygoui.Text(c, btnLabel).
+								FontSize(12.5).
+								FontWeight(600).
+								TextColor(btnFg).
+								NoWrap()
+						})
+					if !disabled {
+						btn.Cursor(mygoui.CursorPointer)
+						if btn.Clicked() {
+							if up.Available {
+								if up.CanAutoInstall {
+									a.state.InstallUpdate(context.Background())
+								} else if u := strings.TrimSpace(up.ReleaseURL); u != "" && a.openExternalURL != nil {
+									_ = a.openExternalURL(u)
+								}
+							} else {
+								a.state.CheckForUpdates(context.Background(), true)
+							}
+						}
+					}
+				})
+
+			if up.Installing {
+				mygoui.Box(c.Key("mobile-update-progress-track")).
+					FillWidth().
+					Height(4).
+					Radius(2).
+					Background(p.TimeChipBg).
+					Clip().
+					Children(func() {
+						pct := float32(up.Progress() * 100)
+						if pct < 4 {
+							pct = 4
+						}
+						mygoui.Box(c).
+							WidthPercent(pct).
+							FillHeight().
+							Radius(2).
+							Background(p.Accent)
+					})
 			}
 		})
 }

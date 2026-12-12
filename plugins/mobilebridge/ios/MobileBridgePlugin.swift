@@ -64,6 +64,9 @@ public final class MobileBridgePlugin: MyGoPlugin {
         case "getDeviceModel":
             reply(.success(UIDevice.current.model))
 
+        case "installAPK":
+            reply(.failure(PluginFailure("Unavailable", "APK installation is Android-only")))
+
         case "scanQRCode":
             presentQRScanner(reply: reply)
 

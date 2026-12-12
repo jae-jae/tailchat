@@ -2,7 +2,10 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	mygoui "github.com/egoist/mygo/ui"
 
 	"tailchat/internal/model"
+	"tailchat/internal/updater"
 	"tailchat/plugins/mobilebridge"
 )
 
@@ -98,8 +102,14 @@ func TestMobileV4SingleStreamIOSGlassAndAndroidFrosted(t *testing.T) {
 			if app.mobile.activeTab != mobileTabSettings {
 				t.Fatalf("activeTab = %d, want %d", app.mobile.activeTab, mobileTabSettings)
 			}
-			if tester.HasText("关闭窗口时最小化到系统托盘") || tester.HasText("检查更新") {
-				t.Fatalf("desktop-only settings must not appear on mobile Settings screen")
+			if tester.HasText("关闭窗口时最小化到系统托盘") {
+				t.Fatalf("desktop-only tray setting must not appear on mobile Settings screen")
+			}
+			if tc.style == MobileStyleIOSGlass && tester.HasText("检查更新") {
+				t.Fatalf("iOS Settings must not expose external update checks")
+			}
+			if tc.style == MobileStyleAndroidFrosted && !tester.HasText("检查更新") {
+				t.Fatalf("Android Settings should expose in-app Check for Updates control")
 			}
 			if tester.HasText("界面语言") || tester.HasText("语言") || tester.HasText("Language") {
 				t.Fatalf("mobile Settings must not expose a manual language switcher")
@@ -325,6 +335,60 @@ func TestMobileSettingsDeviceNameEditAndLinks(t *testing.T) {
 		if openedURLs[i] != wantURLs[i] {
 			t.Fatalf("openedURLs[%d] = %q, want %q", i, openedURLs[i], wantURLs[i])
 		}
+	}
+}
+
+func TestMobileUpdateUIAndroidOnlyAndHiddenOnIOS(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{
+			"tag_name": "v9.9.9",
+			"html_url": "https://github.com/jae-jae/tailchat/releases/tag/v9.9.9",
+			"assets": [
+				{"name": "tailchat-9.9.9.apk", "browser_download_url": "https://example.invalid/tailchat-9.9.9.apk", "size": 1024}
+			]
+		}`)
+	}))
+	defer srv.Close()
+
+	makeMgr := func() *updater.Manager {
+		mgr := updater.NewManager(updater.Options{
+			Repo:       "jae-jae/tailchat",
+			APIBase:    srv.URL,
+			Platform:   "android",
+			HTTPClient: srv.Client(),
+			InstallAPK: func(context.Context, string) (bool, error) { return false, nil },
+		})
+		if _, err := mgr.Check(context.Background(), true); err != nil {
+			t.Fatalf("updater Check: %v", err)
+		}
+		return mgr
+	}
+
+	// 1. Android renders both the Transfer top update banner and the Settings update card.
+	androidApp, _, androidTester := newMobileTestApp(t, MobileStyleAndroidFrosted, false)
+	androidApp.state.SetUpdater(makeMgr())
+	androidTester.Frame()
+	if !androidTester.HasText("发现新版本 v9.9.9") {
+		t.Fatalf("expected Android Transfer screen to show update banner")
+	}
+	androidApp.mobile.activeTab = mobileTabSettings
+	androidTester.Frame()
+	if !androidTester.HasText("应用更新") || !androidTester.HasText("立即更新") {
+		t.Fatalf("expected Android Settings screen to show Software Update card and Update button")
+	}
+
+	// 2. iOS must NEVER render the update banner or Settings update card.
+	iosApp, _, iosTester := newMobileTestApp(t, MobileStyleIOSGlass, false)
+	iosApp.state.SetUpdater(makeMgr())
+	iosTester.Frame()
+	if iosTester.HasText("发现新版本 v9.9.9") {
+		t.Fatalf("iOS Transfer screen must NOT show external update banner")
+	}
+	iosApp.mobile.activeTab = mobileTabSettings
+	iosTester.Frame()
+	if iosTester.HasText("应用更新") {
+		t.Fatalf("iOS Settings screen must NOT show external update card")
 	}
 }
 

@@ -2,8 +2,14 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -217,5 +223,188 @@ func TestManagerNativeEmptyNotesIgnoresGitHubError(t *testing.T) {
 	}
 	if !st.Available || !st.CanAutoInstall || st.LastError != "" {
 		t.Fatalf("unexpected status on notes fallback error: %+v", st)
+	}
+}
+
+func TestAndroidAPKDownloadVerifyAndInstall(t *testing.T) {
+	apkBytes := []byte("PK\x03\x04fake-tailchat-android-apk-payload-v1.8.0")
+	sumBytes := sha256.Sum256(apkBytes)
+	expectedHex := hex.EncodeToString(sumBytes[:])
+
+	var apkDownloads atomic.Int32
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/jae-jae/tailchat/releases/latest":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{
+				"tag_name": "v1.8.0",
+				"body": "Android in-app updater",
+				"html_url": "https://github.com/jae-jae/tailchat/releases/tag/v1.8.0",
+				"assets": [
+					{"name": "tailchat-1.8.0.apk", "browser_download_url": "%s/dl/tailchat-1.8.0.apk", "size": %d},
+					{"name": "SHA256SUMS.txt", "browser_download_url": "%s/dl/SHA256SUMS.txt", "size": 90}
+				]
+			}`, srvURL, len(apkBytes), srvURL)
+		case "/dl/SHA256SUMS.txt":
+			fmt.Fprintf(w, "%s  tailchat-1.8.0.apk\n", expectedHex)
+		case "/dl/tailchat-1.8.0.apk":
+			apkDownloads.Add(1)
+			w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+			_, _ = w.Write(apkBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	cacheDir := t.TempDir()
+	// Place an old APK to verify cleanup after download.
+	oldAPK := filepath.Join(cacheDir, "tailchat-1.7.0.apk")
+	_ = os.WriteFile(oldAPK, []byte("stale"), 0o644)
+
+	backend := &fakeNativeBackend{enabled: false, appVersion: "1.7.2"}
+	var installCalls atomic.Int32
+	var installedPath string
+	mgr := NewManager(Options{
+		Repo:        "jae-jae/tailchat",
+		APIBase:     srv.URL,
+		Platform:    "android",
+		APKCacheDir: cacheDir,
+		HTTPClient:  srv.Client(),
+		native:      backend,
+		InstallAPK: func(_ context.Context, apkPath string) (bool, error) {
+			n := installCalls.Add(1)
+			installedPath = apkPath
+			if n == 1 {
+				return true, nil // First call opens "Install unknown apps" Settings
+			}
+			return false, nil // Second call launches PackageInstaller
+		},
+	})
+
+	st, err := mgr.Check(context.Background(), true)
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if !st.Available || !st.CanAutoInstall || st.LatestVersion != "1.8.0" {
+		t.Fatalf("unexpected Android check status: %+v", st)
+	}
+
+	// 1. First InstallAndRelaunch downloads, verifies SHA-256, and reports NeedsInstallPermission.
+	if err := mgr.InstallAndRelaunch(context.Background()); err != nil {
+		t.Fatalf("first InstallAndRelaunch: %v", err)
+	}
+	st = mgr.Status()
+	if !st.NeedsInstallPermission || st.Installing || st.LastError != "" {
+		t.Fatalf("expected NeedsInstallPermission=true, got %+v", st)
+	}
+	if backend.relaunched.Load() {
+		t.Fatalf("Android install must not call desktop Relaunch")
+	}
+	if _, err := os.Stat(oldAPK); !os.IsNotExist(err) {
+		t.Fatalf("expected stale old APK %q to be cleaned up", oldAPK)
+	}
+
+	// 2. Second InstallAndRelaunch reuses verified cached APK without re-downloading.
+	if err := mgr.InstallAndRelaunch(context.Background()); err != nil {
+		t.Fatalf("second InstallAndRelaunch: %v", err)
+	}
+	st = mgr.Status()
+	if st.NeedsInstallPermission || st.Installing || st.LastError != "" {
+		t.Fatalf("expected clean launch after permission granted, got %+v", st)
+	}
+	if apkDownloads.Load() != 1 {
+		t.Fatalf("expected cached APK reuse (1 download), got %d downloads", apkDownloads.Load())
+	}
+	if filepath.Base(installedPath) != "tailchat-1.8.0.apk" {
+		t.Fatalf("unexpected installed APK path: %q", installedPath)
+	}
+}
+
+func TestAndroidAPKSHA256MismatchRejected(t *testing.T) {
+	apkBytes := []byte("corrupted-apk-bytes")
+	wrongHex := strings.Repeat("a", 64)
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/jae-jae/tailchat/releases/latest":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{
+				"tag_name": "v1.8.0",
+				"html_url": "https://github.com/jae-jae/tailchat/releases/tag/v1.8.0",
+				"assets": [
+					{"name": "tailchat-1.8.0.apk", "browser_download_url": "%s/dl/tailchat-1.8.0.apk", "size": %d},
+					{"name": "SHA256SUMS.txt", "browser_download_url": "%s/dl/SHA256SUMS.txt", "size": 90}
+				]
+			}`, srvURL, len(apkBytes), srvURL)
+		case "/dl/SHA256SUMS.txt":
+			fmt.Fprintf(w, "%s  tailchat-1.8.0.apk\n", wrongHex)
+		case "/dl/tailchat-1.8.0.apk":
+			_, _ = w.Write(apkBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	cacheDir := t.TempDir()
+	calledInstall := false
+	mgr := NewManager(Options{
+		Repo:        "jae-jae/tailchat",
+		APIBase:     srv.URL,
+		Platform:    "android",
+		APKCacheDir: cacheDir,
+		HTTPClient:  srv.Client(),
+		native:      &fakeNativeBackend{enabled: false, appVersion: "1.7.2"},
+		InstallAPK: func(_ context.Context, _ string) (bool, error) {
+			calledInstall = true
+			return false, nil
+		},
+	})
+
+	if _, err := mgr.Check(context.Background(), true); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	err := mgr.InstallAndRelaunch(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("expected sha256 mismatch error, got %v", err)
+	}
+	if calledInstall {
+		t.Fatalf("installer must never be invoked when SHA-256 verification fails")
+	}
+	if entries, _ := os.ReadDir(cacheDir); len(entries) != 0 {
+		t.Fatalf("expected corrupt APK temp file to be removed, found %d files", len(entries))
+	}
+}
+
+func TestIOSUpdaterStrictlyDisabled(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(Options{
+		Repo:       "jae-jae/tailchat",
+		APIBase:    srv.URL,
+		Platform:   "ios",
+		HTTPClient: srv.Client(),
+		native:     &fakeNativeBackend{enabled: true, appVersion: "1.2.2"},
+	})
+
+	st, err := mgr.Check(context.Background(), true)
+	if err != nil {
+		t.Fatalf("iOS Check should be a quiet no-op, got %v", err)
+	}
+	if st.Available || hits.Load() != 0 {
+		t.Fatalf("iOS Check must not hit network or report available update: st=%+v hits=%d", st, hits.Load())
+	}
+	if err := mgr.InstallAndRelaunch(context.Background()); err == nil {
+		t.Fatalf("expected error calling InstallAndRelaunch on iOS")
 	}
 }

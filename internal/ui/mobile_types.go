@@ -115,6 +115,12 @@ func (a *App) isMobileMode() bool {
 	return s == MobileStyleIOSGlass || s == MobileStyleAndroidFrosted
 }
 
+// isAndroidUpdateUI reports whether Android-only in-app update UI should be rendered.
+// iOS updates are strictly distributed via the App Store and must never render self-update UI.
+func (a *App) isAndroidUpdateUI() bool {
+	return a.resolvedMobileStyle() == MobileStyleAndroidFrosted
+}
+
 // openMobileQRSheet opens the mobile QR pairing bottom sheet on the chosen tab (0=My QR, 1=Paste Code).
 func (a *App) openMobileQRSheet(tab int) {
 	a.mobile.qrSheetTab = tab
@@ -255,8 +261,15 @@ type mobileStrings struct {
 	PullRefreshing    string
 	EmptyTitle        string
 	EmptySubtitle     string
-	NoDevices         string
-	QRScanning        string
+	NoDevices          string
+	QRScanning         string
+	UpdateSection      string
+	UpdateTitle        string
+	UpdateCheckBtn     string
+	UpdateInstallBtn   string
+	UpdateDownloadBtn  string
+	UpdatePermHint     string
+	UpdateBannerAvailF string
 }
 
 func mobileTR(loc Locale) mobileStrings {
@@ -307,8 +320,15 @@ func mobileTR(loc Locale) mobileStrings {
 			PullRefreshing:   "正在刷新...",
 			EmptyTitle:       "开始跨设备快传",
 			EmptySubtitle:    "点右上角设备图标扫码配对电脑，即可直传文字与文件",
-			NoDevices:        "尚未配对任何设备",
-			QRScanning:       "正在打开相机...",
+			NoDevices:          "尚未配对任何设备",
+			QRScanning:         "正在打开相机...",
+			UpdateSection:      "应用更新",
+			UpdateTitle:        "版本更新",
+			UpdateCheckBtn:     "检查更新",
+			UpdateInstallBtn:   "立即更新",
+			UpdateDownloadBtn:  "前往下载",
+			UpdatePermHint:     "请先允许安装未知应用，返回后再点「立即更新」",
+			UpdateBannerAvailF: "发现新版本 v%s",
 		}
 	}
 	return mobileStrings{
@@ -357,8 +377,15 @@ func mobileTR(loc Locale) mobileStrings {
 		PullRefreshing:   "Refreshing...",
 		EmptyTitle:       "Ready to Transfer",
 		EmptySubtitle:    "Tap Devices in the top right to pair a computer and transfer files",
-		NoDevices:        "No paired devices yet",
-		QRScanning:       "Opening camera...",
+		NoDevices:          "No paired devices yet",
+		QRScanning:         "Opening camera...",
+		UpdateSection:      "Software Update",
+		UpdateTitle:        "App Version",
+		UpdateCheckBtn:     "Check",
+		UpdateInstallBtn:   "Update",
+		UpdateDownloadBtn:  "Download",
+		UpdatePermHint:     "Enable 'Install unknown apps', then tap Update again",
+		UpdateBannerAvailF: "v%s available",
 	}
 }
 

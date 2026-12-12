@@ -78,6 +78,42 @@ type scanQRCodeReply struct {
 	Cancelled bool   `json:"cancelled"`
 }
 
+type installAPKReply struct {
+	NeedsPermission bool `json:"needs_permission"`
+	Launched        bool `json:"launched"`
+}
+
+// InstallAPK launches Android's system package installer for the verified local APK file.
+// When Android requires the user to enable "Install unknown apps" first, it opens that
+// Settings screen and returns (true, nil) so the caller can prompt the user to tap Install again.
+func InstallAPK(ctx context.Context, apkPath string) (needsPermission bool, err error) {
+	return installAPKWith(ctx, mygoNativeAdapter{p: mygo.Native(PluginID)}, apkPath)
+}
+
+func installAPKWith(ctx context.Context, native nativeTransport, apkPath string) (bool, error) {
+	if native == nil || !native.Available() {
+		return false, errors.ErrUnsupported
+	}
+	cleanPath := strings.TrimSpace(apkPath)
+	if cleanPath == "" {
+		return false, errors.New("mobilebridge: apk path is empty")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var resp installAPKReply
+	if err := native.Call(ctx, "installAPK", map[string]any{"path": cleanPath}, &resp); err != nil {
+		return false, err
+	}
+	if resp.NeedsPermission {
+		return true, nil
+	}
+	if !resp.Launched {
+		return false, errors.New("mobilebridge: Android package installer did not launch")
+	}
+	return false, nil
+}
+
 // ScanQRCode launches the native camera QR code scanner on iOS/Android and returns the decoded QR payload.
 func ScanQRCode(ctx context.Context) (string, error) {
 	return scanQRCodeWith(ctx, mygoNativeAdapter{p: mygo.Native(PluginID)})

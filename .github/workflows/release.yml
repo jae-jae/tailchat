@@ -360,9 +360,97 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+  build-android:
+    name: Mobile (Android APK)
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Android SDK 36 & NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0"
+          if ! ls -d "${SDK_ROOT}"/ndk/* >/dev/null 2>&1; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "ndk;27.2.12479018"
+          fi
+          NDK_DIR="$(ls -d "${SDK_ROOT}"/ndk/* | sort -V | tail -n 1)"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "Using Android SDK: ${SDK_ROOT}, NDK: ${NDK_DIR}"
+
+      - name: Inject release version & optional signing into mygo.json
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MYGO_ANDROID_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq --arg v "$VERSION" '.version = $v' mygo.json > mygo.json.tmp
+          mv mygo.json.tmp mygo.json
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${MYGO_ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/tailchat-android.keystore
+            jq --arg ks "/tmp/tailchat-android.keystore" --arg alias "$ANDROID_KEY_ALIAS" \
+              '.android.keystore = $ks | .android.keyAlias = $alias' mygo.json > mygo.json.tmp
+            mv mygo.json.tmp mygo.json
+            echo "Configured Android release keystore signing (alias=${ANDROID_KEY_ALIAS})."
+          else
+            echo "No ANDROID_KEYSTORE_BASE64 secret configured; signing APK with default debug key."
+          fi
+
+      - name: Build Android universal APK
+        env:
+          MYGO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MYGO_ANDROID_KEYSTORE_PASSWORD }}
+          MYGO_ANDROID_KEY_PASSWORD: ${{ secrets.MYGO_ANDROID_KEY_PASSWORD }}
+        run: go tool mygo build -platform android
+
+      - name: Collect Android APK release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          shopt -s nullglob
+          for f in dist/android/*.apk; do
+            cp "$f" release-assets/
+          done
+          ls -lh release-assets/
+          if [ -z "$(ls -A release-assets)" ]; then
+            echo "::error::No Android APK release assets produced"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: release-assets/*
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
-    needs: [prepare, build-desktop, build-headless]
+    needs: [prepare, build-desktop, build-headless, build-android]
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -375,6 +463,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: headless
+          path: all-assets
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: android
           path: all-assets
 
       - uses: actions/download-artifact@v8
