@@ -1,6 +1,9 @@
 package dev.mygo
 
+import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -178,12 +181,69 @@ class MobileBridgePlugin : MyGoPlugin {
             }
 
             "scanQRCode" -> {
-                // MyGo's stock Android Gradle project does not bundle ZXing or MLKit barcode
-                // decoding libraries. Report Unavailable so Go falls back cleanly to Paste Code.
-                reply.failure(PluginFailure("Unavailable", "QR scanner unavailable on Android"))
+                launchQRScanner(ctx, reply)
             }
 
             else -> reply.failure(PluginFailure("UnknownMethod", method))
+        }
+    }
+
+    private fun launchQRScanner(ctx: android.content.Context, reply: PluginReply) {
+        if (!ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            reply.failure(PluginFailure("Unavailable", "Camera unavailable on this device"))
+            return
+        }
+        val act = PluginHost.activity
+        if (act == null) {
+            reply.failure(PluginFailure("Unavailable", "No active Activity for QR scanner"))
+            return
+        }
+        PluginHost.requestPermissions(arrayOf(Manifest.permission.CAMERA)) { granted ->
+            if (!granted) {
+                reply.failure(PluginFailure("PermissionDenied", "Camera permission denied"))
+                return@requestPermissions
+            }
+            val currentAct = PluginHost.activity ?: act
+            runCatching {
+                val intent = Intent(currentAct, QRScannerActivity::class.java)
+                PluginHost.startForResult(intent) { resultCode, data ->
+                    when (resultCode) {
+                        Activity.RESULT_OK -> {
+                            val code = data?.getStringExtra(QRScannerActivity.EXTRA_CODE)?.trim().orEmpty()
+                            if (code.isNotEmpty()) {
+                                reply.success(
+                                    JSONObject().apply {
+                                        put("code", code)
+                                        put("cancelled", false)
+                                    },
+                                )
+                            } else {
+                                reply.success(
+                                    JSONObject().apply {
+                                        put("code", "")
+                                        put("cancelled", true)
+                                    },
+                                )
+                            }
+                        }
+                        Activity.RESULT_CANCELED -> {
+                            reply.success(
+                                JSONObject().apply {
+                                    put("code", "")
+                                    put("cancelled", true)
+                                },
+                            )
+                        }
+                        else -> {
+                            val errMsg = data?.getStringExtra(QRScannerActivity.EXTRA_ERROR)
+                                ?: "Failed to start camera QR scanner"
+                            reply.failure(PluginFailure("CameraError", errMsg))
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                reply.failure(PluginFailure("CameraError", err.message ?: err.toString()))
+            }
         }
     }
 }

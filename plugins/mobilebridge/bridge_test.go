@@ -400,6 +400,16 @@ func TestScanQRCodeNativeErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("native permission denied error", func(t *testing.T) {
+		nat := newFakeNative(true)
+		nat.scanErr = errors.New("PermissionDenied: Camera permission denied")
+
+		_, err := scanQRCodeWith(context.Background(), nat)
+		if !errors.Is(err, ErrCameraPermissionDenied) {
+			t.Fatalf("expected ErrCameraPermissionDenied, got %v", err)
+		}
+	})
+
 	t.Run("unsupported error", func(t *testing.T) {
 		nat := newFakeNative(true)
 		nat.scanErr = errors.ErrUnsupported

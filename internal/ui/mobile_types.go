@@ -149,8 +149,9 @@ func (a *App) startMobileQRScan() {
 		a.mobile.pendingScanCode = strings.TrimSpace(code)
 		if err != nil {
 			a.mobile.pendingScanErr = err.Error()
-			// Treat unavailable scanner as graceful fallback to Paste Code tab.
-			if strings.Contains(strings.ToLower(err.Error()), "unavailable") {
+			lowerErr := strings.ToLower(err.Error())
+			// Treat unavailable scanner or denied camera permission as graceful fallback to Paste Code tab.
+			if strings.Contains(lowerErr, "unavailable") || strings.Contains(lowerErr, "permission") {
 				a.mobile.pendingScanFall = true
 			}
 		} else {
@@ -158,7 +159,7 @@ func (a *App) startMobileQRScan() {
 			a.mobile.pendingScanFall = false
 		}
 		a.asyncMu.Unlock()
-		a.state.notifyInvalidate()
+		a.invalidate()
 	})
 }
 
@@ -182,6 +183,13 @@ func (a *App) drainMobileAsync() {
 	}
 	a.mobile.scanning = false
 	if scanFall {
+		if strings.Contains(strings.ToLower(scanErr), "permission") {
+			msg := "Camera permission denied — paste a pairing code instead"
+			if a.state.Locale() == LocaleZH {
+				msg = "未获得相机权限，可粘贴配对码加入"
+			}
+			a.state.SetToast(msg, true)
+		}
 		a.openMobileQRSheet(1)
 		return
 	}
@@ -215,7 +223,7 @@ func (a *App) submitPairingJoin(rawCode string) {
 			a.pendingJoinErr = ""
 		}
 		a.asyncMu.Unlock()
-		a.state.notifyInvalidate()
+		a.invalidate()
 	})
 }
 

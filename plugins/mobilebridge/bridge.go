@@ -21,6 +21,8 @@ var (
 	// ErrScannerUnavailable indicates the native camera QR scanner is unavailable
 	// (desktop build, simulator, missing camera hardware, or denied permission).
 	ErrScannerUnavailable = errors.New("mobilebridge: QR scanner unavailable on this platform")
+	// ErrCameraPermissionDenied indicates the user denied camera access for QR scanning.
+	ErrCameraPermissionDenied = errors.New("mobilebridge: camera permission denied")
 	// ErrScanCancelled indicates the user cancelled or dismissed the QR scanner.
 	ErrScanCancelled = errors.New("mobilebridge: QR scan cancelled")
 )
@@ -131,12 +133,26 @@ func scanQRCodeWith(ctx context.Context, native nativeTransport) (string, error)
 		if errors.Is(err, errors.ErrUnsupported) {
 			return "", ErrScannerUnavailable
 		}
+		var nativeErr *mygo.NativeError
+		if errors.As(err, &nativeErr) {
+			switch strings.ToLower(strings.TrimSpace(nativeErr.Code)) {
+			case "unavailable":
+				return "", ErrScannerUnavailable
+			case "permissiondenied":
+				return "", ErrCameraPermissionDenied
+			case "cancelled", "canceled":
+				return "", ErrScanCancelled
+			}
+		}
 		lower := strings.ToLower(err.Error())
 		if strings.Contains(lower, "cancelled") || strings.Contains(lower, "canceled") {
 			return "", ErrScanCancelled
 		}
 		if strings.Contains(lower, "unavailable") {
 			return "", ErrScannerUnavailable
+		}
+		if strings.Contains(lower, "permission") && strings.Contains(lower, "denied") {
+			return "", ErrCameraPermissionDenied
 		}
 		return "", err
 	}
