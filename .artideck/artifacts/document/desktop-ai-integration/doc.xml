@@ -1,0 +1,389 @@
+<doc>
+  <h1 id="NukUTEo7">TailChat 桌面端 AI 集成设计方案（只写发送版）</h1>
+  <alert id="OGJ2qOOo" type="note">
+    <p><b>定位：</b>让外部 AI 工具（Claude Code、Cursor、Codex、Claude Desktop、本地 Agent 等）将<b>文本</b>或<b>本地文件</b>直接发送到正在运行的 TailChat 桌面端，自动出现在时间流并 P2P 同步到手机和其他已配对设备。</p>
+    <p><b>已确认范围：</b>本期仅开放<b>发送（Write-only）</b>能力，不暴露读取、搜索、删除消息或配对管理接口。</p>
+  </alert>
+  <h2 id="6PFBSb5p">1. 动机与目标</h2>
+  <p id="DGMahJqs">在桌面端使用 AI 编程或办公助手时，经常需要把 AI 生成的摘要、链接、代码片段、构建产物（如安装包、PDF、截图、导出表格）快速发到手机或另一台电脑。目前用户必须先手动复制或拖拽到 TailChat 窗口。</p>
+  <p id="MeCueN9s">通过在 TailChat 桌面端内置轻量本机 AI 接入层，AI 工具可以直接调用标准 <b>MCP</b>、<b>CLI</b> 或 <b>本地 HTTP API</b> 完成发送，复用桌面端已经在线的 Tailcat / LAN 直连通道与 SQLite / CAS 存储。</p>
+  <h3 id="cekYLdrW">目标（Goals）</h3>
+  <ul id="AHyFxkxe">
+    <li id="TNxqNY2z"><b>多客户端开箱即用：</b>同时支持 <b>Streamable HTTP MCP</b>（<code>/mcp</code>）、<b>stdio MCP 代理</b>（<code>tailchat mcp</code>）、<b>CLI 子命令</b>（<code>tailchat send</code>）和 <b>本地 REST API</b>，覆盖主流 AI 客户端与终端 Agent。</li>
+    <li id="a1HKrFVK"><b>零进程冲突：</b>所有外部 AI 请求均通过正在运行的 TailChat 桌面进程执行，直接调用 <code>syncproto.Service.SendText</code> / <code>SendFile</code>，避免双进程争抢 SQLite 锁或重复启动 Tailcat 节点。</li>
+    <li id="wqNhRHry"><b>实时可见与同步：</b>AI 发送的内容立即触发 <code>EventMessageAdded</code>，桌面端聊天流实时刷新并自动 P2P 广播到已配对设备。</li>
+    <li id="o4LN6gzT"><b>零新增第三方 Go 依赖：</b>仅用 Go 标准库（<code>net/http</code>、<code>encoding/json</code>、<code>crypto/rand</code>、<code>crypto/subtle</code>）实现协议与服务，保持单二进制轻量与跨平台可编译。</li>
+    <li id="P9S2eCVb"><b>可发现的桌面设置体验：</b>桌面端设置弹窗提供独立的「AI 集成」标签页，支持一键开关、端口配置、Token 管理与一键复制 MCP 配置。</li>
+  </ul>
+  <h3 id="H1-2uNhl">非目标与反目标（Non-goals &amp; Anti-goals）</h3>
+  <ul id="S0Ji289q">
+    <li id="nuUbH99X"><b>不开放读取/管理接口（用户已确认）：</b>不提供 <code>list_messages</code>、<code>search_messages</code>、<code>list_devices</code>、<code>delete_message</code>、<code>clear_all</code> 或配对接口。</li>
+    <li id="av7BbBSd"><b>不支持移动端（iOS / Android）：</b>移动端无后台本地监听服务，设置页也不展示 AI 集成入口（确保 iOS App Store 合规）。</li>
+    <li id="AC3LyUhs"><b>不做应用内 LLM 对话：</b>TailChat 保持纯粹的跨设备传输定位，不内置大模型 API Key 管理或聊天机器人界面。</li>
+    <li id="9LgT54cx"><b>严禁公网/局域网暴露：</b>本地服务严格绑定 <code>127.0.0.1</code>，绝不监听 <code>0.0.0.0</code> 或局域网网卡。</li>
+  </ul>
+  <h2 id="bxVrSf8L">2. 整体架构</h2>
+  <p id="j1aVMT8m">运行中的 TailChat 桌面端在启用 AI 集成后，启动一个本机回环 HTTP 服务（<code>internal/aiapi</code>），同时将运行期端点信息写入权限受限（<code>0600</code>）的发现文件 <code>&lt;dataDir&gt;/ai-api.json</code>，供同机 CLI 与 stdio MCP 桥接自动发现。</p>
+  <mermaid id="1rnDcRaw">flowchart LR
+    subgraph Clients[&quot;外部 AI 客户端 (本机)&quot;]
+      MCPHttp[&quot;MCP HTTP 客户端\n(Claude Code / Cursor / Codex)&quot;]
+      MCPStdio[&quot;MCP Stdio 客户端\n(Claude Desktop 等)&quot;]
+      CLIAgent[&quot;终端 Agent / 脚本\n(tailchat send / curl)&quot;]
+    end
+
+    subgraph Bridge[&quot;同二进制子命令 (无 GUI 启动)&quot;]
+      CmdMCP[&quot;tailchat mcp\n(stdio JSON-RPC 代理)&quot;]
+      CmdSend[&quot;tailchat send\n(CLI 客户端)&quot;]
+    end
+
+    subgraph Desktop[&quot;运行中的 TailChat 桌面端 (127.0.0.1:19842)&quot;]
+      Auth[&quot;安全校验层\n(Bearer Token + Host/Origin 检查)&quot;]
+      MCPEndpoint[&quot;POST /mcp\n(Streamable HTTP MCP)&quot;]
+      RESTEndpoint[&quot;POST /api/v1/send/text\nPOST /api/v1/send/file&quot;]
+      SyncSvc[&quot;syncproto.Service\nSendText / SendFile&quot;]
+      UIAndMesh[&quot;桌面 UI 实时刷新 +\nTailcat / LAN P2P 广播&quot;]
+    end
+
+    Disc[&quot;&lt;dataDir&gt;/ai-api.json\n(0600 运行期发现文件)&quot;]
+
+    MCPHttp --&gt;|&quot;HTTP + Bearer Token&quot;| Auth
+    MCPStdio --&gt;|&quot;stdin/stdout&quot;| CmdMCP
+    CLIAgent --&gt;|&quot;CLI 参数 / stdin&quot;| CmdSend
+    CLIAgent --&gt;|&quot;HTTP + Bearer Token&quot;| Auth
+
+    CmdMCP -.-&gt;|&quot;读取 URL &amp; Token&quot;| Disc
+    CmdSend -.-&gt;|&quot;读取 URL &amp; Token&quot;| Disc
+    CmdMCP --&gt;|&quot;HTTP + Bearer Token&quot;| Auth
+    CmdSend --&gt;|&quot;HTTP + Bearer Token&quot;| Auth
+
+    Auth --&gt; MCPEndpoint
+    Auth --&gt; RESTEndpoint
+    MCPEndpoint --&gt; SyncSvc
+    RESTEndpoint --&gt; SyncSvc
+    SyncSvc --&gt; UIAndMesh
+    Desktop -.-&gt;|&quot;启动写入 / 退出清理&quot;| Disc</mermaid>
+  <h2 id="VOEvh_lZ">3. 关键设计决策（标注默认判断）</h2>
+  <table id="QorhNz3g">
+    <tr>
+      <th>
+        <p>决策项</p>
+      </th>
+      <th>
+        <p>方案</p>
+      </th>
+      <th>
+        <p>来源</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>工具权限范围</p>
+      </td>
+      <td>
+        <p>仅发送：<code>send_text</code>、<code>send_file</code>（不开放读取/搜索/删除/配对）</p>
+      </td>
+      <td>
+        <p>用户明确确认</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>默认开关状态</p>
+      </td>
+      <td>
+        <p><b>默认关闭（Opt-in）</b>，在桌面端设置「AI 集成」中手动开启后才启动本地监听</p>
+      </td>
+      <td>
+        <p>我的默认判断（安全优先）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>默认监听地址与端口</p>
+      </td>
+      <td>
+        <p>固定绑定 <code>127.0.0.1</code>，默认端口 <code>19842</code>（可在 <code>1024–65535</code> 内自定义）</p>
+      </td>
+      <td>
+        <p>我的默认判断（紧邻 P2P 端口 19840/19841）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>鉴权机制</p>
+      </td>
+      <td>
+        <p>首次启用自动生成 256-bit 随机 Token（格式 <code>tc_&lt;64位hex&gt;</code>），持久化在 <code>AppConfig</code>，支持一键重置</p>
+      </td>
+      <td>
+        <p>我的默认判断</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>单二进制 CLI 入口</p>
+      </td>
+      <td>
+        <p>复用 <code>cmd/tailchat</code>，在 <code>main()</code> 最前面分派 <code>send</code> / <code>mcp</code> 子命令，不启动 MyGo GUI 窗口</p>
+      </td>
+      <td>
+        <p>我的默认判断</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>桌面设置位置</p>
+      </td>
+      <td>
+        <p>在桌面端设置弹窗新增独立 <b>「AI」</b> 标签页（共 5 项：常规 · 传输 · 网络 · AI · 关于）；移动端不渲染</p>
+      </td>
+      <td>
+        <p>我的默认判断</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>文件发送模式</p>
+      </td>
+      <td>
+        <p><code>send_file</code> 接收本机文件路径，由桌面端直接读取并注入 CAS（不走 HTTP 大文件上传），支持大文件零拷贝中转</p>
+      </td>
+      <td>
+        <p>我的默认判断</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>同步状态反馈</p>
+      </td>
+      <td>
+        <p>发送成功后立刻返回消息元数据及当前在线设备数（<code>online_peers</code>），不阻塞等待对端下载完成</p>
+      </td>
+      <td>
+        <p>我的默认判断</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>AI 标签页交互与持久化</p>
+      </td>
+      <td>
+        <p>AI 标签页隐藏底部「保存并关闭」栏（与「关于」页一致）：开关、应用端口、重新生成 Token 均<b>即时生效且不关闭弹窗</b>；端口冲突等监听失败时仍持久化目标配置、清理过期发现文件并在卡片内显示红色失败状态，便于就地改端口重试</p>
+      </td>
+      <td>
+        <p>我的默认判断（独立评审后补齐）</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="jc6Emm9P">4. 协议与接口规范</h2>
+  <h3 id="C4rf5KW-">4.1 配置模型扩展（<code>internal/model/types.go</code>）</h3>
+  <p id="dwvQqsxR">在 <code>AppConfig</code> 中新增 3 个可选字段（带 <code>omitempty</code>，完全向后兼容已有 SQLite 配置）：</p>
+  <codeblock id="QA8jAWkW" lang="go">const DefaultAIAPIPort = 19842
+
+type AppConfig struct {
+    // ... existing fields ...
+    AIEnabled bool   `json:&quot;ai_enabled,omitempty&quot;` // Desktop-only; default false
+    AIPort    int    `json:&quot;ai_port,omitempty&quot;`    // 0 -&gt; DefaultAIAPIPort (19842)
+    AIToken   string `json:&quot;ai_token,omitempty&quot;`   // Auto-generated &quot;tc_&lt;64-hex&gt;&quot; on first enable
+}</codeblock>
+  <ul id="9vC2tboW">
+    <li id="7Jy15_dp">新增辅助方法 <code>EffectiveAIPort() int</code>：若 <code>AIPort</code> 在 <code>1024..65535</code> 则返回该值，否则返回 <code>19842</code>。</li>
+    <li id="MpzaysvX">在 <code>syncproto.Service.UpdateConfig</code> 中保持字段透传，不对移动端启动任何监听。</li>
+  </ul>
+  <h3 id="NpqVG2qe">4.2 本地安全模型</h3>
+  <ul id="Obiovde0">
+    <li id="53ZbM-Gb"><b>回环独占绑定：</b>仅 <code>net.Listen(&quot;tcp&quot;, fmt.Sprintf(&quot;127.0.0.1:%d&quot;, port))</code>。</li>
+    <li id="2v9OWTEn"><b>Bearer Token 鉴权：</b>所有业务端点（<code>/mcp</code>、<code>/api/v1/send/*</code>）强制要求 <code>Authorization: Bearer &lt;token&gt;</code>，使用 <code>crypto/subtle.ConstantTimeCompare</code> 校验。</li>
+    <li id="tjJLW-Tm">
+      <b>防 DNS Rebinding 与浏览器 CSRF：</b>
+      <ul>
+        <li id="rAwCLMwx">校验请求 <code>Host</code> 头必须为 <code>127.0.0.1</code>、<code>localhost</code> 或带端口的对应形式，否则返回 <code>403 Forbidden</code>。</li>
+        <li id="c5gZZPUY">若请求携带非空 <code>Origin</code> 头，直接返回 <code>403 Forbidden</code>（拒绝任何网页脚本跨站调用）。</li>
+      </ul>
+    </li>
+    <li id="8QAiocFN">
+      <b>请求体与输入校验：</b>
+      <ul>
+        <li id="z_p2s1_q">HTTP JSON 请求体上限 <code>2 MiB</code>（<code>http.MaxBytesReader</code>）。</li>
+        <li id="-IOlVv85"><code>send_text</code>：拒绝空字符串或纯空白文本；文本内容上限 <code>1 MiB</code>（UTF-8）。</li>
+        <li id="0A8cDo4C"><code>send_file</code>：拒绝空路径；使用 <code>os.Stat</code> 验证目标存在且为普通文件（<code>info.Mode().IsRegular()</code>，拒绝目录、FIFO、设备文件）。</li>
+      </ul>
+    </li>
+    <li id="1Wh7tDDI"><b>发现文件权限：</b><code>&lt;dataDir&gt;/ai-api.json</code> 以 <code>0600</code> 写入，内容包含 <code>url</code>、<code>mcp_url</code>、<code>token</code>、<code>port</code>、<code>pid</code>、<code>updated_at</code>；关闭开关或退出应用时自动删除。</li>
+  </ul>
+  <h3 id="oYoa1Jds">4.3 本地 REST API（<code>internal/aiapi</code>）</h3>
+  <table id="UPQMNBPx">
+    <tr>
+      <th>
+        <p>方法与路径</p>
+      </th>
+      <th>
+        <p>鉴权</p>
+      </th>
+      <th>
+        <p>请求体</p>
+      </th>
+      <th>
+        <p>成功响应（<code>200 OK</code>）</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>GET /api/v1/health</code></p>
+      </td>
+      <td>
+        <p>无需（仍做 Host/Origin 检查）</p>
+      </td>
+      <td>
+        <p>无</p>
+      </td>
+      <td>
+        <p><code>{&quot;ok&quot;:true,&quot;app&quot;:&quot;tailchat&quot;,&quot;mode&quot;:&quot;send-only&quot;}</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>POST /api/v1/send/text</code></p>
+      </td>
+      <td>
+        <p>Bearer Token</p>
+      </td>
+      <td>
+        <p><code>{&quot;text&quot;:&quot;hello&quot;}</code></p>
+      </td>
+      <td>
+        <p><code>{&quot;ok&quot;:true,&quot;msg_id&quot;:&quot;...&quot;,&quot;kind&quot;:&quot;text&quot;,&quot;author_name&quot;:&quot;...&quot;,&quot;created_at&quot;:179...,&quot;online_peers&quot;:2}</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>POST /api/v1/send/file</code></p>
+      </td>
+      <td>
+        <p>Bearer Token</p>
+      </td>
+      <td>
+        <p><code>{&quot;path&quot;:&quot;/abs/path/report.pdf&quot;}</code></p>
+      </td>
+      <td>
+        <p><code>{&quot;ok&quot;:true,&quot;msg_id&quot;:&quot;...&quot;,&quot;kind&quot;:&quot;file&quot;,&quot;file_name&quot;:&quot;report.pdf&quot;,&quot;file_size&quot;:10240,&quot;mime_type&quot;:&quot;application/pdf&quot;,&quot;blob_hash&quot;:&quot;...&quot;,&quot;author_name&quot;:&quot;...&quot;,&quot;created_at&quot;:179...,&quot;online_peers&quot;:2}</code></p>
+      </td>
+    </tr>
+  </table>
+  <p id="iUGj_BdR">错误统一返回 JSON：<code>{&quot;ok&quot;:false,&quot;error&quot;:&quot;&lt;readable message&gt;&quot;}</code>，使用标准状态码（<code>400</code> 参数错误、<code>401</code> 鉴权失败、<code>403</code> Host/Origin 拒绝、<code>404</code> 文件不存在、<code>413</code> 请求过大、<code>500</code> 内部错误）。</p>
+  <h3 id="OIdyz2M6">4.4 MCP 协议支持（Streamable HTTP + Stdio）</h3>
+  <p id="SgvzJHba">实现标准 MCP JSON-RPC 2.0（兼容协议版本 <code>2025-03-26</code> 与 <code>2024-11-05</code>，服务端按客户端请求版本协商或回落最新支持版本）：</p>
+  <ul id="FR6IziAJ">
+    <li id="sf10vTd1"><b>支持方法：</b><code>initialize</code>、<code>notifications/initialized</code>（返回 <code>202 Accepted</code>）、<code>ping</code>、<code>tools/list</code>、<code>tools/call</code>。</li>
+    <li id="bw-qVbS2"><b>服务端能力声明：</b>仅声明 <code>capabilities.tools = {}</code>（不声明 resources/prompts）。</li>
+    <li id="-0Qym0Ix">
+      <b>暴露工具（2 个）：</b>
+      <ol>
+        <li id="JC3C7KYc">
+          <b><code>send_text</code></b>：
+          <ul>
+            <li id="amoRW9r6">说明：向 TailChat 发送一条文本消息，立即同步到用户的其他已配对设备（如手机、其他电脑）。</li>
+            <li id="X7yGrIDj">参数 Schema：<code>{&quot;type&quot;:&quot;object&quot;,&quot;properties&quot;:{&quot;text&quot;:{&quot;type&quot;:&quot;string&quot;,&quot;description&quot;:&quot;要发送到 TailChat 的非空文本内容&quot;}},&quot;required&quot;:[&quot;text&quot;]}</code></li>
+          </ul>
+        </li>
+        <li id="UhkgYBYi">
+          <b><code>send_file</code></b>：
+          <ul>
+            <li id="JfQUrBk0">说明：将本机已有文件发送到 TailChat，立即同步到用户的其他已配对设备。</li>
+            <li id="htB4OHoc">参数 Schema：<code>{&quot;type&quot;:&quot;object&quot;,&quot;properties&quot;:{&quot;path&quot;:{&quot;type&quot;:&quot;string&quot;,&quot;description&quot;:&quot;本机文件的绝对路径&quot;}},&quot;required&quot;:[&quot;path&quot;]}</code></li>
+          </ul>
+        </li>
+      </ol>
+    </li>
+    <li id="mkBMNBcj"><b>工具返回格式：</b>返回标准 MCP <code>content: [{&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;...&quot;}]</code> 与 <code>structuredContent</code>（含 <code>msg_id</code>、<code>online_peers</code> 等字段）；业务错误通过 <code>isError: true</code> 返回清晰原因，避免中断 MCP 会话。</li>
+    <li id="bE2TQ5Y2">
+      <b>传输模式：</b>
+      <ul>
+        <li id="HAJvaoEE"><b>Streamable HTTP（<code>POST /mcp</code>）</b>：直接由运行中的 TailChat 桌面端提供。</li>
+        <li id="6k2FMrgp"><b>Stdio 代理（<code>tailchat mcp</code>）</b>：从 stdin 逐行读取 JSON-RPC 请求，读取 <code>&lt;dataDir&gt;/ai-api.json</code>（或环境变量 <code>TAILCHAT_API_URL</code> / <code>TAILCHAT_API_TOKEN</code>）转发至桌面端 <code>POST /mcp</code>，并将响应写回 stdout。若桌面端未运行或未开启 AI 集成，<code>tools/call</code> 返回明确提示（如“TailChat desktop is not running or AI integration is disabled”），而 <code>initialize</code> / <code>tools/list</code> 仍能本地响应以保证客户端握手不崩溃。</li>
+      </ul>
+    </li>
+  </ul>
+  <h3 id="S1HEMrB0">4.5 CLI 子命令（<code>cmd/tailchat</code>）</h3>
+  <p id="f_BwHTxo">在 <code>cmd/tailchat/main.go</code> 入口最前面检测首个非 flag 参数，若为子命令则走无 GUI 轻量路径直接退出：</p>
+  <codeblock id="I86XMHzq" lang="bash"># 发送文本
+tailchat send &quot;构建已完成，产物已同步&quot;
+
+# 从标准输入读取文本发送（适合管道 / 多行 Markdown）
+cat summary.md | tailchat send -
+
+# 发送单个或多个本地文件（自动转绝对路径后发给桌面端）
+tailchat send --file ./dist/app.apk
+tailchat send -f ./a.png -f ./b.pdf
+
+# 同时支持 --json 输出结构化结果，便于 Agent 解析
+tailchat send --json &quot;hello&quot;
+
+# 启动 stdio MCP 代理服务（给只支持 stdio 的 MCP 客户端使用）
+tailchat mcp
+
+# 支持自定义数据目录或覆盖连接参数（可选）
+tailchat send --data-dir /custom/dir &quot;hello&quot;
+TAILCHAT_API_URL=http://127.0.0.1:19842 TAILCHAT_API_TOKEN=tc_... tailchat send &quot;hello&quot;</codeblock>
+  <alert id="rw5D4u-s" type="tip">
+    <p><b>Windows 说明：</b>Windows 发布包采用 <code>-H windowsgui</code> 隐藏控制台窗口，因此 Windows 上优先推荐使用 <b>Streamable HTTP MCP</b>（<code>http://127.0.0.1:19842/mcp</code>）或直接 HTTP 调用；macOS（<code>/Applications/TailChat.app/Contents/MacOS/tailchat</code>）与 Linux 则同时完整支持 CLI 与 stdio MCP。</p>
+  </alert>
+  <h2 id="MUfCnhA8">5. 桌面端设置 UI 设计（「AI」标签页）</h2>
+  <p id="UHUMU2QI">桌面端设置弹窗（<code>internal/ui/dialogs.go</code>）沿用现有 Zen 风格卡片（<code>settingsSectionCard</code>）、分段控制器（<code>mygoui.Segmented</code>）、圆形/胶囊按钮和双语（中/英）体系，仅在 <code>isDesktopPlatform()</code> 时在分段栏增加第 5 项 <b>AI</b>（顺序：<code>常规 · 传输 · 网络 · AI · 关于</code> / <code>General · Transfer · Network · AI · About</code>）。</p>
+  <p id="HLqvu9EY"><b>即时生效与草稿隔离：</b>AI 标签页隐藏底部「保存并关闭」页脚（与「关于」页一致），所有操作在页内即时持久化和热更新，不关闭设置弹窗，方便首次开启后直接确认绿点状态并一键复制 MCP 配置。同时，常规/传输/网络标签页保存 <code>SettingsDraft</code> 时，保留当前实时的 <code>AIEnabled</code> / <code>AIPort</code> / <code>AIToken</code> 字段，绝不被旧草稿覆盖。</p>
+  <steps id="PAmnUiQX">
+    <step id="s_kvrdfd86" title="卡片 1：服务开关与状态">
+      <ul>
+        <li>标题与说明：「AI 集成（仅发送）」+ 简要说明仅允许本机 AI 发送文本与文件，不开放历史读取与删除。</li>
+        <li>复选框开关：<code>启用本地 AI 服务</code>（勾选即刻生成 Token（如为空）、持久化配置并热启停服务；取消勾选立即停止监听并删除 <code>ai-api.json</code>）。</li>
+        <li>运行状态徽章：绿点「运行中 · <code>http://127.0.0.1:19842</code>」/ 灰点「未启用」/ 红点「启动失败 · &lt;错误原因&gt;」。若端口绑定失败，配置仍保留已保存的目标端口，清理过期发现文件并在红点处展示原因，用户就地修改端口点击应用即可恢复（下次启动也会自动按已保存端口重试）。</li>
+        <li>端口行：输入框默认 <code>19842</code>（校验 <code>1024–65535</code>），右侧配「应用」按钮（仅在草稿端口与当前已保存端口不同时可点击）。</li>
+      </ul>
+    </step>
+    <step id="s_6j9l2u58" title="卡片 2：访问凭证（Bearer Token）">
+      <ul>
+        <li>始终绑定<b>当前已保存/运行中的真实 Token</b>（不受未提交的端口草稿影响），默认脱敏展示（如 <code>tc_9f2a••••••••e4c1</code>），使用等宽字体。</li>
+        <li>操作按钮：<b>复制 Token</b>（未生成 Token 时禁用）、<b>重新生成</b>（立即轮换持久化 Token、热更新运行中服务的鉴权密钥并重写发现文件，旧 Token 立刻失效）。</li>
+      </ul>
+    </step>
+    <step id="s_4wiubp78" title="卡片 3：快速接入（MCP &amp; CLI）">
+      <ul>
+        <li>始终绑定<b>当前已保存/运行中的端口与 Token</b>；当服务未启用或尚无 Token 时，复制按钮置灰并提示先启用服务。</li>
+        <li><b>MCP URL 行</b>：展示 <code>http://127.0.0.1:&lt;active_port&gt;/mcp</code>，配「复制 URL」与主按钮「复制 MCP 配置（JSON）」。</li>
+        <li>
+          <b>一键复制的 MCP JSON 模板</b>（自动填入当前生效端口与 Token）：
+          <codeblock lang="json">{
+  &quot;mcpServers&quot;: {
+    &quot;tailchat&quot;: {
+      &quot;url&quot;: &quot;http://127.0.0.1:19842/mcp&quot;,
+      &quot;headers&quot;: {
+        &quot;Authorization&quot;: &quot;Bearer tc_...&quot;
+      }
+    }
+  }
+}</codeblock>
+        </li>
+        <li><b>CLI / curl 快捷复制</b>：提供「复制 CLI 命令」与「复制 curl 示例」两个次级按钮，方便在终端或脚本中立即测试。</li>
+      </ul>
+    </step>
+  </steps>
+  <h2 id="amvVSo5P">6. 配套文档与 Agent Skill</h2>
+  <ul id="4ewfsAMb">
+    <li id="yxWZDJVF">新增标准 Agent Skill 模板：<code>docs/ai-skill/SKILL.md</code>，包含触发条件、<code>tailchat send</code> 与 <code>curl</code> / MCP 调用说明，方便用户直接安装到 Claude Code / Codex / OpenClaw / Antigravity。</li>
+    <li id="ywBIkE41">更新 <code>README.md</code> 与 <code>README.zh-CN.md</code>，补充桌面端 AI 集成使用说明。</li>
+  </ul>
+  <h2 id="vOpFxLd7">7. 留给实现者的细节边界</h2>
+  <ul id="e1YfVXkN">
+    <li id="NwMo3lvY"><code>internal/aiapi</code> 内部子文件拆分方式（如 <code>server.go</code>、<code>mcp.go</code>、<code>client.go</code>、<code>discovery.go</code>、<code>auth.go</code>）。</li>
+    <li id="qCg0XaX0">热更新回调接线方式：可在 <code>cmd/tailchat/main.go</code> 与 <code>internal/ui/desktop.go</code> 之间通过轻量接口/回调传递 AI 服务运行状态（如 <code>AIStatus()</code>、<code>ApplyAIConfig(cfg)</code>、<code>RegenerateAIToken()</code>）。</li>
+    <li id="S4eSEu6v">Token 生成、状态轮询刷新细节以及具体 i18n 键名命名（遵循现有 <code>internal/ui/i18n.go</code> 风格）。</li>
+  </ul>
+  <h2 id="1PqY5cdh">8. 测试与验证计划</h2>
+  <ul id="R66JdwI4" type="check">
+    <li id="7OP5Ces9" checked="false"><b>单元测试（<code>internal/aiapi</code>，带 <code>-race</code>）</b>：REST <code>send/text</code> &amp; <code>send/file</code>、MCP <code>initialize</code> / <code>tools/list</code> / <code>tools/call</code>、stdio 代理端到端流测试、Bearer Token 鉴权失败（401）、非法 Host / Origin 拒绝（403）、目录/不存在文件拒绝、超大文本拒绝、启停/换端口/轮换 Token 热生效与 <code>ai-api.json</code> 生命周期。</li>
+    <li id="T6DHWK1W" checked="false"><b>CLI 测试（<code>cmd/tailchat</code>）</b>：文本参数发送、<code>-</code> stdin 管道发送、相对路径 <code>--file</code> 自动转绝对路径、桌面端未启动时的清晰错误码与提示。</li>
+    <li id="xYi_tMhL" checked="false"><b>UI 测试（<code>internal/ui</code>）</b>：桌面端设置弹窗包含 5 个标签页且可渲染 AI 标签页、Token 复制与 MCP JSON 生成正确；移动端（iOS / Android）不显示 AI 标签页。</li>
+    <li id="uXajUwTk" checked="false"><b>真实桌面实测</b>：本地启动 <code>go run ./cmd/tailchat</code>（或编译产物），开启 AI 集成，实测 <code>curl /mcp</code> 与 <code>tailchat send</code> 发送文本和真实文件，验证消息入库且无报错。</li>
+  </ul>
+</doc>
+
