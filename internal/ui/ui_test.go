@@ -2990,7 +2990,7 @@ func TestDesktopSettingsAITabFlow(t *testing.T) {
 		t.Fatalf("click copy install skill prompt: %v", err)
 	}
 	tt.Frame()
-	if !strings.Contains(copiedText, "tailchat-send") || !strings.Contains(copiedText, "SKILL.md") || !strings.Contains(copiedText, "ai-api.json") {
+	if !strings.Contains(copiedText, "tailchat-send") || !strings.Contains(copiedText, "https://github.com/jae-jae/tailchat") || !strings.Contains(copiedText, "npx skills add jae-jae/tailchat --skill tailchat-send") {
 		t.Fatalf("unexpected install skill prompt: %q", copiedText)
 	}
 	if strings.Contains(copiedText, snap.Config.AIToken) {

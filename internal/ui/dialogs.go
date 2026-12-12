@@ -1769,7 +1769,7 @@ func (a *App) renderSettingsAITab(c *mygoui.Context, snap ViewSnapshot, t uiStri
 					if a.settingsDraft.SelectedLocale() == LocaleZH {
 						lang = "zh"
 					}
-					prompt := aiapi.InstallSkillPrompt(lang, snap.AICLIPath, snap.AIDataDir, activePort)
+					prompt := aiapi.InstallSkillPrompt(lang)
 					if err := a.writeClipboardText(prompt, false); err != nil {
 						a.state.SetToast(t.CopyFailedPref+err.Error(), true)
 					} else {

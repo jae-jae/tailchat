@@ -134,7 +134,7 @@ TailChat 桌面端内置可选的本机回环（`127.0.0.1`）AI 集成服务，
   cat notes.md | tailchat send -
   tailchat send -f ./dist/report.pdf
   ```
-- **Agent Skill 模板**：见 [`docs/ai-skill/SKILL.md`](docs/ai-skill/SKILL.md)。
+- **Agent Skill**：直接从 GitHub 安装 `npx skills add jae-jae/tailchat --skill tailchat-send`（源文件见 [`skills/tailchat-send/SKILL.md`](skills/tailchat-send/SKILL.md)），或在 **设置 → AI** 一键复制安装提示词发给 AI。
 
 ## 仓库结构
 

@@ -618,28 +618,25 @@ func TestServerConcurrentRequestsDuringHotReload(t *testing.T) {
 }
 
 func TestInstallSkillPromptLocalizedAndSecretFree(t *testing.T) {
-	zhPrompt := InstallSkillPrompt("zh", "/Applications/TailChat.app/Contents/MacOS/tailchat", "/Users/demo/Library/Application Support/tailchat", 19842)
+	zhPrompt := InstallSkillPrompt("zh")
 	for _, want := range []string{
 		"tailchat-send",
-		"SKILL.md",
-		"/Applications/TailChat.app/Contents/MacOS/tailchat",
-		"ai-api.json",
-		"/api/v1/send/text",
-		"/api/v1/send/file",
-		"127.0.0.1:19842",
+		"https://github.com/jae-jae/tailchat",
+		"https://raw.githubusercontent.com/jae-jae/tailchat/main/skills/tailchat-send/SKILL.md",
+		"npx skills add jae-jae/tailchat --skill tailchat-send",
 	} {
 		if !strings.Contains(zhPrompt, want) {
 			t.Fatalf("zh InstallSkillPrompt missing %q:\n%s", want, zhPrompt)
 		}
 	}
 
-	enPrompt := InstallSkillPrompt("en", "tailchat", "/home/demo/.config/tailchat", 29842)
+	enPrompt := InstallSkillPrompt("en")
 	for _, want := range []string{
-		"Install the TailChat",
+		"Please install the TailChat send skill",
 		"tailchat-send",
-		"SKILL.md",
-		"ai-api.json",
-		"127.0.0.1:29842",
+		"https://github.com/jae-jae/tailchat",
+		"https://raw.githubusercontent.com/jae-jae/tailchat/main/skills/tailchat-send/SKILL.md",
+		"npx skills add jae-jae/tailchat --skill tailchat-send",
 	} {
 		if !strings.Contains(enPrompt, want) {
 			t.Fatalf("en InstallSkillPrompt missing %q:\n%s", want, enPrompt)

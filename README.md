@@ -134,7 +134,7 @@ TailChat Desktop includes an opt-in, loopback-only (`127.0.0.1`) AI integration 
   cat notes.md | tailchat send -
   tailchat send -f ./dist/report.pdf
   ```
-- **Agent Skill template**: See [`docs/ai-skill/SKILL.md`](docs/ai-skill/SKILL.md).
+- **Agent Skill**: Install directly from GitHub via `npx skills add jae-jae/tailchat --skill tailchat-send` (source: [`skills/tailchat-send/SKILL.md`](skills/tailchat-send/SKILL.md)), or copy the one-click install prompt in **Settings → AI**.
 
 ## Project Structure
 
