@@ -118,6 +118,40 @@ func canonicalMemberEventPayload(ev MemberEvent) ([]byte, error) {
 	return append([]byte("tailchat-member-event-v1:"), raw...), nil
 }
 
+// SignChannelEvent signs ev with the group Ed25519 private key.
+func SignChannelEvent(ev *ChannelEvent, groupPriv ed25519.PrivateKey) error {
+	if len(groupPriv) != ed25519.PrivateKeySize {
+		return errors.New("invalid group ed25519 private key size")
+	}
+	payload, err := canonicalChannelEventPayload(*ev)
+	if err != nil {
+		return err
+	}
+	ev.Signature = ed25519.Sign(groupPriv, payload)
+	return nil
+}
+
+// VerifyChannelEvent verifies ev's signature against the group Ed25519 public key.
+func VerifyChannelEvent(ev ChannelEvent, groupPub ed25519.PublicKey) bool {
+	if len(groupPub) != ed25519.PublicKeySize || len(ev.Signature) != ed25519.SignatureSize {
+		return false
+	}
+	payload, err := canonicalChannelEventPayload(ev)
+	if err != nil {
+		return false
+	}
+	return ed25519.Verify(groupPub, payload, ev.Signature)
+}
+
+func canonicalChannelEventPayload(ev ChannelEvent) ([]byte, error) {
+	ev.Signature = nil
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte("tailchat-channel-event-v1:"), raw...), nil
+}
+
 // NewChunkBitmap allocates a zeroed bitmap capable of tracking chunkCount chunks.
 func NewChunkBitmap(chunkCount int) []byte {
 	if chunkCount <= 0 {

@@ -35,14 +35,24 @@ type Store interface {
 	SaveMemberEvent(ev MemberEvent) (inserted bool, err error)
 	ListMemberEvents() ([]MemberEvent, error)
 
-	// Messages & Search
+	// Channels & Channel Events
+	UpsertChannel(ch Channel) error
+	GetChannel(channelID string) (*Channel, error)
+	ListChannels(includeDeleted bool) ([]Channel, error)
+	SaveChannelEvent(ev ChannelEvent) (inserted bool, err error)
+	ListChannelEvents() ([]ChannelEvent, error)
+
+	// Messages & Search (empty channelID normalizes to DefaultChannelID)
 	NextAuthorSeq(authorDeviceID string) (uint64, error)
 	SaveMessage(msg Message) (inserted bool, err error)
 	GetMessage(msgID string) (*Message, error)
-	ListMessages(limit int, beforeMsgID string) ([]Message, error)
-	SearchMessages(query string, limit int) ([]Message, error)
-	MessagesAfterClock(vc VectorClock, limit int) ([]Message, error)
-	VectorClock() (VectorClock, error)
+	ListMessages(channelID string, limit int, beforeMsgID string) ([]Message, error)
+	SearchMessages(channelID string, query string, limit int) ([]Message, error)
+	MessagesAfterClock(channelID string, vc VectorClock, limit int) ([]Message, error)
+	VectorClock(channelID string) (VectorClock, error)
+	ChannelVectorClocks() (ChannelVectorClock, error)
+	DeleteMessagesByChannel(channelID string) error
+	BlobChannelIDs(blobHash string) ([]string, error)
 
 	// File Blobs & Transfers
 	UpsertFileBlob(blob FileBlob) error
@@ -120,15 +130,30 @@ type AppAPI interface {
 	UpdateConfig(ctx context.Context, cfg AppConfig) error
 	UpdateDERP(ctx context.Context, derp DERPConfig) error
 
-	// Messaging & Files
+	// Channels
+	ListChannels() ([]Channel, error)
+	GetChannel(channelID string) (*Channel, error)
+	CreateChannel(ctx context.Context, name string, memberDeviceIDs []string) (*Channel, error)
+	RenameChannel(ctx context.Context, channelID, newName string) error
+	DeleteChannel(ctx context.Context, channelID string) error
+	AddChannelMember(ctx context.Context, channelID, deviceID string) error
+	RemoveChannelMember(ctx context.Context, channelID, deviceID string) error
+
+	// Messaging & Files (default-channel convenience methods + channel-scoped methods)
 	SendText(ctx context.Context, text string) (*Message, error)
 	SendFile(ctx context.Context, filePath string) (*Message, error)
 	SendBytes(ctx context.Context, fileName, mimeType string, data []byte) (*Message, error)
+	SendTextInChannel(ctx context.Context, channelID, text string) (*Message, error)
+	SendFileInChannel(ctx context.Context, channelID, filePath string) (*Message, error)
+	SendBytesInChannel(ctx context.Context, channelID, fileName, mimeType string, data []byte) (*Message, error)
 	DeleteMessage(ctx context.Context, msgID string) error
 	ClearAllMessages(ctx context.Context) error
+	ClearChannelMessages(ctx context.Context, channelID string) error
 	ResolveLocalFile(ctx context.Context, blobHash string) (string, error)
 	ListMessages(limit int, beforeMsgID string) ([]Message, error)
+	ListChannelMessages(channelID string, limit int, beforeMsgID string) ([]Message, error)
 	SearchMessages(query string, limit int) ([]Message, error)
+	SearchChannelMessages(channelID, query string, limit int) ([]Message, error)
 
 	// Transfers
 	DownloadFile(ctx context.Context, blobHash string) error
@@ -142,6 +167,7 @@ type AppAPI interface {
 	ListDevices(includeRevoked bool) ([]Device, error)
 	PeerStatuses() []PeerConnStatus
 	CreatePairingCode(ctx context.Context, ttlSeconds int) (string, PairingToken, error)
+	CreateChannelPairingCode(ctx context.Context, channelID string, ttlSeconds int) (string, PairingToken, error)
 	CancelPairing() error
 	JoinWithPairingCode(ctx context.Context, code string) error
 	RevokeDevice(ctx context.Context, deviceID string) error

@@ -30,7 +30,18 @@ const (
 	DefaultDirectPort = 19840
 	// DefaultAIAPIPort is the default loopback TCP port for desktop local AI integration (REST + MCP).
 	DefaultAIAPIPort = 19842
+	// DefaultChannelID is the immutable built-in default channel identifier.
+	DefaultChannelID = "default"
 )
+
+// NormalizeChannelID trims whitespace and maps an empty channel ID to DefaultChannelID.
+func NormalizeChannelID(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return DefaultChannelID
+	}
+	return trimmed
+}
 
 // DERPMode selects how a node bootstraps and relays Tailcat connections.
 type DERPMode string
@@ -131,6 +142,66 @@ type MemberEvent struct {
 	Signature      []byte          `json:"signature,omitempty"`
 }
 
+// Channel represents a logical message room over the paired device pool.
+type Channel struct {
+	ChannelID string   `json:"channel_id"` // "default" for built-in default channel, ULID for custom channels
+	Name      string   `json:"name"`       // Empty on default channel means localized default ("默认频道" / "General")
+	IsDefault bool     `json:"is_default"`
+	Members   []string `json:"members"` // Sorted unique non-revoked DeviceIDs belonging to this channel
+	Deleted   bool     `json:"deleted,omitempty"`
+	CreatedAt int64    `json:"created_at"` // UnixMilli
+	UpdatedAt int64    `json:"updated_at"` // UnixMilli
+}
+
+// HasMember reports whether deviceID belongs to this non-deleted channel.
+func (c Channel) HasMember(deviceID string) bool {
+	if c.Deleted || deviceID == "" {
+		return false
+	}
+	for _, m := range c.Members {
+		if m == deviceID {
+			return true
+		}
+	}
+	return false
+}
+
+// Clone returns a deep copy of Channel.
+func (c Channel) Clone() Channel {
+	out := c
+	if len(c.Members) > 0 {
+		out.Members = append([]string(nil), c.Members...)
+	} else {
+		out.Members = nil
+	}
+	return out
+}
+
+// ChannelEventKind enumerates group-signed channel lifecycle and membership mutations replicated via gossip.
+type ChannelEventKind string
+
+const (
+	ChannelEventCreate       ChannelEventKind = "create"
+	ChannelEventRename       ChannelEventKind = "rename"
+	ChannelEventDelete       ChannelEventKind = "delete"
+	ChannelEventMemberAdd    ChannelEventKind = "member_add"
+	ChannelEventMemberRemove ChannelEventKind = "member_remove"
+)
+
+// ChannelEvent is an immutable, group-signed channel state change.
+type ChannelEvent struct {
+	EventID        string           `json:"event_id"` // ULID
+	GroupID        string           `json:"group_id"`
+	ChannelID      string           `json:"channel_id"`
+	Kind           ChannelEventKind `json:"kind"`
+	Name           string           `json:"name,omitempty"`
+	TargetDeviceID string           `json:"target_device_id,omitempty"` // Used by member_add / member_remove
+	Members        []string         `json:"members,omitempty"`          // Initial members on create
+	IssuerDeviceID string           `json:"issuer_device_id"`
+	CreatedAt      int64            `json:"created_at"` // UnixMilli
+	Signature      []byte           `json:"signature,omitempty"`
+}
+
 // MessageKind classifies timeline items in the unified chat stream.
 type MessageKind string
 
@@ -140,18 +211,19 @@ const (
 	MessageKindTombstone MessageKind = "tombstone"
 )
 
-// Message is an immutable timeline entry authored by one device.
+// Message is an immutable timeline entry authored by one device in a channel.
 type Message struct {
-	MsgID          string      `json:"msg_id"`           // ULID (globally sortable)
-	AuthorDeviceID string      `json:"author_device_id"` // Sender's permanent DeviceID
-	AuthorName     string      `json:"author_name"`      // Cached display name at send time
-	AuthorSeq      uint64      `json:"author_seq"`       // Per-author monotonic sequence for Vector Clock
+	MsgID          string      `json:"msg_id"`               // ULID (globally sortable)
+	ChannelID      string      `json:"channel_id,omitempty"` // Target channel ID; empty normalizes to DefaultChannelID
+	AuthorDeviceID string      `json:"author_device_id"`     // Sender's permanent DeviceID
+	AuthorName     string      `json:"author_name"`          // Cached display name at send time
+	AuthorSeq      uint64      `json:"author_seq"`           // Per-author monotonic sequence for Vector Clock
 	Kind           MessageKind `json:"kind"`
 	TextBody       string      `json:"text_body,omitempty"`
-	BlobHash       string      `json:"blob_hash,omitempty"`       // BLAKE3 hex root hash when Kind == file
-	TargetMsgID    string      `json:"target_msg_id,omitempty"`   // Target msg_id when Kind == tombstone
-	CreatedAt      int64       `json:"created_at"`                // UnixMilli
-	File           *FileBlob   `json:"file,omitempty"`            // Hydrated for UI / wire transfer
+	BlobHash       string      `json:"blob_hash,omitempty"`     // BLAKE3 hex root hash when Kind == file
+	TargetMsgID    string      `json:"target_msg_id,omitempty"` // Target msg_id when Kind == tombstone
+	CreatedAt      int64       `json:"created_at"`              // UnixMilli
+	File           *FileBlob   `json:"file,omitempty"`          // Hydrated for UI / wire transfer
 }
 
 // FileBlob describes content-addressed file metadata and local availability.
@@ -223,6 +295,7 @@ func (t TransferTask) Progress() float64 {
 type PairingToken struct {
 	Version     int        `json:"v"`
 	GroupID     string     `json:"group_id"`
+	ChannelID   string     `json:"channel_id,omitempty"` // Optional target channel to auto-join alongside default
 	HostDevID   string     `json:"host_device_id"`
 	HostName    string     `json:"host_name"`
 	TailcatAddr string     `json:"tailcat_addr"`
@@ -450,6 +523,7 @@ const (
 	EventMessageDeleted  EventType = "message_deleted"
 	EventTransferUpdated EventType = "transfer_updated"
 	EventDevicesUpdated  EventType = "devices_updated"
+	EventChannelsUpdated EventType = "channels_updated"
 	EventPeerStatus      EventType = "peer_status"
 	EventConfigUpdated   EventType = "config_updated"
 	EventError           EventType = "error"
@@ -457,15 +531,19 @@ const (
 
 // AppEvent is broadcast to UI subscribers and headless/mobile listeners.
 type AppEvent struct {
-	Type     EventType       `json:"type"`
-	Message  *Message        `json:"message,omitempty"`
-	Transfer *TransferTask   `json:"transfer,omitempty"`
-	Peer     *PeerConnStatus `json:"peer,omitempty"`
-	ErrText  string          `json:"err_text,omitempty"`
+	Type      EventType       `json:"type"`
+	ChannelID string          `json:"channel_id,omitempty"`
+	Message   *Message        `json:"message,omitempty"`
+	Transfer  *TransferTask   `json:"transfer,omitempty"`
+	Peer      *PeerConnStatus `json:"peer,omitempty"`
+	ErrText   string          `json:"err_text,omitempty"`
 }
 
 // VectorClock maps AuthorDeviceID -> highest contiguous/observed AuthorSeq.
 type VectorClock map[string]uint64
+
+// ChannelVectorClock maps ChannelID -> per-channel VectorClock.
+type ChannelVectorClock map[string]VectorClock
 
 // VerifyEd25519KeyLength checks raw Ed25519 public key length.
 func VerifyEd25519KeyLength(pub []byte) bool {

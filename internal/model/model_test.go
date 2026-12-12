@@ -124,3 +124,79 @@ func TestAppConfigEffectiveAIPortAndJSON(t *testing.T) {
 		t.Fatalf("Clone() lost AI fields: %+v", cloned)
 	}
 }
+
+func TestChannelEventSigningAndHelpers(t *testing.T) {
+	if got := NormalizeChannelID(""); got != DefaultChannelID {
+		t.Fatalf("NormalizeChannelID(\"\") = %q, want %q", got, DefaultChannelID)
+	}
+	if got := NormalizeChannelID("  work  "); got != "work" {
+		t.Fatalf("NormalizeChannelID(\"  work  \") = %q, want \"work\"", got)
+	}
+
+	ch := Channel{
+		ChannelID: "ch1",
+		Name:      "Work",
+		Members:   []string{"dev-a", "dev-b"},
+	}
+	if !ch.HasMember("dev-a") || ch.HasMember("dev-c") {
+		t.Fatal("unexpected HasMember result")
+	}
+	cloned := ch.Clone()
+	cloned.Members[0] = "dev-mutated"
+	if ch.Members[0] != "dev-a" {
+		t.Fatal("Channel.Clone did not deep copy Members")
+	}
+	ch.Deleted = true
+	if ch.HasMember("dev-a") {
+		t.Fatal("deleted channel should report HasMember == false")
+	}
+
+	gPub, gPriv, err := GenerateEd25519Keypair()
+	if err != nil {
+		t.Fatalf("GenerateEd25519Keypair: %v", err)
+	}
+	ev := ChannelEvent{
+		EventID:        NewULID(),
+		GroupID:        "grp1",
+		ChannelID:      "ch1",
+		Kind:           ChannelEventCreate,
+		Name:           "Work",
+		Members:        []string{"dev-a", "dev-b"},
+		IssuerDeviceID: "dev-a",
+		CreatedAt:      time.Now().UnixMilli(),
+	}
+	if err := SignChannelEvent(&ev, gPriv); err != nil {
+		t.Fatalf("SignChannelEvent: %v", err)
+	}
+	if !VerifyChannelEvent(ev, gPub) {
+		t.Fatal("expected valid channel event signature")
+	}
+	ev.Name = "Tampered"
+	if VerifyChannelEvent(ev, gPub) {
+		t.Fatal("expected tampered channel event to fail verification")
+	}
+
+	tok := PairingToken{
+		Version:     1,
+		GroupID:     "g1",
+		ChannelID:   "ch1",
+		HostDevID:   "nodekey:host",
+		HostName:    "MacBook",
+		TailcatAddr: "tcxyz",
+		PairingPort: DefaultPairingPort,
+		Secret:      "sec123",
+		DERP:        DefaultDERPConfig(),
+		ExpiresAt:   time.Now().Add(time.Minute).UnixMilli(),
+	}
+	code, err := tok.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	decoded, err := DecodePairingToken(code)
+	if err != nil {
+		t.Fatalf("DecodePairingToken: %v", err)
+	}
+	if decoded.ChannelID != "ch1" {
+		t.Fatalf("decoded.ChannelID = %q, want \"ch1\"", decoded.ChannelID)
+	}
+}
