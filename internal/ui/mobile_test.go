@@ -55,10 +55,10 @@ func TestMobileV4SingleStreamIOSGlassAndAndroidFrosted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			app, _, tester := newMobileTestApp(t, tc.style, tc.dark)
 
-			// Main Transfer screen: pure TailChat brand pill, no clipboard button, no bottom tab bar,
-			// no Scan QR button on main header, and no duplicate online label beside TailChat.
-			if !tester.HasText("TailChat") {
-				t.Fatalf("expected TailChat brand header on Transfer screen")
+			// Main Transfer screen: top-left channel switcher glass capsule, no clipboard button, no bottom tab bar,
+			// no Scan QR button on main header, and no duplicate online label beside the channel capsule.
+			if !tester.HasText("默认频道") {
+				t.Fatalf("expected active channel switcher capsule on Transfer screen; texts=%v", tester.Texts())
 			}
 			if tester.HasText("粘贴剪贴板") || tester.HasText("Paste Clipboard") {
 				t.Fatalf("mobile UI must not render clipboard quick-send button")
@@ -439,5 +439,414 @@ func TestMobileRenderAuditSnapshotsOptional(t *testing.T) {
 			t.Fatalf("encode %s: %v", sc.name, err)
 		}
 		f.Close()
+	}
+}
+
+func TestMobileTopBarChannelCapsuleAndUnreadBadge(t *testing.T) {
+	api := newMockAppAPI()
+	now := time.Now().UnixMilli()
+	api.config.Theme = model.ThemeDark
+	api.devices = append(api.devices, model.Device{
+		DeviceID: "dev-peer-003",
+		Name:     "Linux Box",
+		Platform: "linux",
+	})
+	api.channels = append(api.channels, model.Channel{
+		ChannelID: "ch-work",
+		Name:      "Work",
+		Members:   []string{"dev-self-001", "dev-peer-003"},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+
+	state := NewState(api)
+	state.Start(context.Background())
+	t.Cleanup(state.Stop)
+
+	app := NewApp(state)
+	app.SetMobileStyle(MobileStyleIOSGlass)
+	app.runAsync = func(fn func()) { fn() }
+
+	tester := mygoui.NewTester(app.View, 402, 874)
+	tester.SetInsets(59, 0, 34, 0)
+	tester.Frame()
+
+	if !tester.HasText("默认频道") {
+		t.Fatalf("expected top-left channel capsule to display 默认频道; texts=%v", tester.Texts())
+	}
+	if !tester.HasText("1") {
+		t.Fatalf("expected default channel online count badge '1' on Devices button")
+	}
+
+	// Emit 2 remote messages in inactive ch-work -> unread badge "2" appears on top-left capsule.
+	for i, body := range []string{"Work ping alpha", "Work ping beta"} {
+		msg := model.Message{
+			MsgID:          fmt.Sprintf("msg-work-%d", i+1),
+			ChannelID:      "ch-work",
+			AuthorDeviceID: "dev-peer-003",
+			AuthorName:     "Linux Box",
+			Kind:           model.MessageKindText,
+			TextBody:       body,
+			CreatedAt:      now + int64(i+1),
+		}
+		api.mu.Lock()
+		api.messages = append(api.messages, msg)
+		api.mu.Unlock()
+		api.emit(model.AppEvent{
+			Type:      model.EventMessageAdded,
+			ChannelID: "ch-work",
+			Message:   &msg,
+		})
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if state.Snapshot().UnreadCounts["ch-work"] == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tester.Frame()
+	if _, ok := tester.Find("2"); !ok {
+		t.Fatalf("expected other-channel unread badge '2' on channel capsule; texts=%v", tester.Texts())
+	}
+
+	// Switch to Work channel -> top-left capsule updates to "Work", unread badge clears,
+	// and Devices badge hides because dev-peer-003 is offline (ChannelOnlineCount == 0).
+	state.SelectChannel("ch-work")
+	tester.Frame()
+	if !tester.HasText("Work") {
+		t.Fatalf("expected top-left channel capsule to display Work; texts=%v", tester.Texts())
+	}
+	if _, hasUnread := tester.Find("2"); hasUnread {
+		t.Fatalf("expected unread badge cleared on Work channel; texts=%v", tester.Texts())
+	}
+	if _, hasOnline := tester.Find("1"); hasOnline {
+		t.Fatalf("expected channel online badge cleared on Work channel (ChannelOnlineCount == 0); texts=%v", tester.Texts())
+	}
+
+	if img := mygoui.Render(app.View, 402, 874, 2); img == nil || img.Bounds().Dx() != 804 {
+		t.Fatalf("expected valid 804x1748 2x mobile render, got %v", img)
+	}
+}
+
+func TestMobileChannelSheetSwitchJoinCreateRenameDelete(t *testing.T) {
+	api := newMockAppAPI()
+	now := time.Now().UnixMilli()
+	api.config.Theme = model.ThemeLight
+	api.channels = append(api.channels, model.Channel{
+		ChannelID: "ch-photos",
+		Name:      "Photos",
+		Members:   []string{"dev-peer-002"}, // unjoined pool channel
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+
+	state := NewState(api)
+	state.Start(context.Background())
+	t.Cleanup(state.Stop)
+
+	app := NewApp(state)
+	app.SetMobileStyle(MobileStyleAndroidFrosted)
+	app.runAsync = func(fn func()) { fn() }
+
+	tester := mygoui.NewTester(app.View, 402, 874)
+	tester.SetInsets(59, 0, 34, 0)
+	tester.Frame()
+
+	settleSheet := func() {
+		for range 12 {
+			tester.Advance(100 * time.Millisecond)
+			tester.Frame()
+		}
+	}
+
+	// 1. Open channel sheet via top-left capsule -> lists joined & unjoined channels.
+	if err := tester.Click("默认频道"); err != nil {
+		t.Fatalf("click top-left channel capsule: %v", err)
+	}
+	settleSheet()
+	if !app.mobile.channelSheetOpen {
+		t.Fatalf("expected mobile channel sheet to open")
+	}
+	for _, want := range []string{"频道", "新建频道", "默认频道", "未加入的频道", "Photos", "加入"} {
+		if !tester.HasText(want) {
+			t.Fatalf("expected %q in mobile channel sheet; texts=%v", want, tester.Texts())
+		}
+	}
+
+	// Hardware back / Escape closes channel sheet cleanly.
+	tester.Key(0, mygoui.KeyEscape)
+	settleSheet()
+	if app.mobile.channelSheetOpen {
+		t.Fatalf("expected Escape to close mobile channel sheet")
+	}
+
+	// 2. Re-open sheet and tap Join on unjoined "Photos" channel -> joins and switches to it.
+	if err := tester.Click("默认频道"); err != nil {
+		t.Fatalf("re-open channel sheet: %v", err)
+	}
+	settleSheet()
+	if err := tester.Click("加入"); err != nil {
+		t.Fatalf("click Join on Photos: %v", err)
+	}
+	settleSheet()
+	if app.mobile.channelSheetOpen {
+		t.Fatalf("expected channel sheet to close after joining Photos")
+	}
+	if state.ActiveChannelID() != "ch-photos" {
+		t.Fatalf("ActiveChannelID = %q, want ch-photos", state.ActiveChannelID())
+	}
+
+	// 3. Re-open sheet, tap New Channel, create "Design" (self pre-selected) -> auto-selects Design.
+	if err := tester.Click("Photos"); err != nil {
+		t.Fatalf("open channel sheet from Photos: %v", err)
+	}
+	settleSheet()
+	if err := tester.Click("新建频道"); err != nil {
+		t.Fatalf("click 新建频道: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("MacBook Pro (本机)") {
+		t.Fatalf("expected self device in create channel checklist; texts=%v", tester.Texts())
+	}
+	app.mobile.channelCreateName = "Design"
+	tester.Frame()
+	if err := tester.Click("创建"); err != nil {
+		t.Fatalf("click 创建: %v", err)
+	}
+	settleSheet()
+	if app.mobile.channelSheetOpen {
+		t.Fatalf("expected channel sheet to close after creating Design")
+	}
+	snap := state.Snapshot()
+	if ChannelDisplayName(snap.ActiveChannel(), LocaleZH) != "Design" {
+		t.Fatalf("expected active channel Design, got %q", snap.ActiveChannel().Name)
+	}
+
+	// 4. Open sheet, rename Design -> Product, then delete Product -> falls back to 默认频道.
+	if err := tester.Click("Design"); err != nil {
+		t.Fatalf("open channel sheet from Design: %v", err)
+	}
+	settleSheet()
+	if err := tester.Click("重命名 #Design"); err != nil {
+		t.Fatalf("click rename Design: %v", err)
+	}
+	tester.Frame()
+	app.mobile.channelRenameName = "Product"
+	tester.Frame()
+	if err := tester.Click("保存"); err != nil {
+		t.Fatalf("click save rename: %v", err)
+	}
+	tester.Frame()
+	if ChannelDisplayName(state.Snapshot().ActiveChannel(), LocaleZH) != "Product" {
+		t.Fatalf("expected active channel renamed to Product, got %q", state.Snapshot().ActiveChannel().Name)
+	}
+
+	if err := tester.Click("删除频道 #Product"); err != nil {
+		t.Fatalf("click delete Product: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("确认删除 #Product？") {
+		t.Fatalf("expected delete confirmation prompt; texts=%v", tester.Texts())
+	}
+	if err := tester.Click("确认删除"); err != nil {
+		t.Fatalf("click 确认删除: %v", err)
+	}
+	tester.Frame()
+	if state.ActiveChannelID() != model.DefaultChannelID {
+		t.Fatalf("expected fallback to default after deleting Product, got %q", state.ActiveChannelID())
+	}
+
+	// Sheet remains open on secondary screens while blocking Escape/swipe-back until closed.
+	app.mobile.channelSheetOpen = false
+	settleSheet()
+	if err := tester.Click("设备"); err != nil {
+		t.Fatalf("open Devices tab: %v", err)
+	}
+	tester.Frame()
+	app.openMobileChannelSheet()
+	settleSheet()
+	tester.Key(0, mygoui.KeyEscape)
+	settleSheet()
+	if app.mobile.channelSheetOpen {
+		t.Fatalf("expected Escape to close channel sheet")
+	}
+	if app.mobile.activeTab != mobileTabDevices {
+		t.Fatalf("expected Escape closing sheet NOT to navigate away from Devices tab (got tab=%d)", app.mobile.activeTab)
+	}
+}
+
+func TestMobileDevicesSegmentedMembershipAndChannelQR(t *testing.T) {
+	api := newMockAppAPI()
+	now := time.Now().UnixMilli()
+	api.channels = append(api.channels, model.Channel{
+		ChannelID: "ch-work",
+		Name:      "Work",
+		Members:   []string{"dev-self-001"},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+
+	state := NewState(api)
+	state.Start(context.Background())
+	t.Cleanup(state.Stop)
+	state.SelectChannel("ch-work")
+
+	app := NewApp(state)
+	app.SetMobileStyle(MobileStyleIOSGlass)
+	app.runAsync = func(fn func()) { fn() }
+
+	tester := mygoui.NewTester(app.View, 402, 874)
+	tester.SetInsets(59, 0, 34, 0)
+	tester.Frame()
+
+	// Navigate to Devices tab while on custom channel "Work".
+	if err := tester.Click("设备"); err != nil {
+		t.Fatalf("click Devices button: %v", err)
+	}
+	tester.Frame()
+
+	if app.mobile.devicesViewMode != 0 {
+		t.Fatalf("expected Devices screen to default to This Channel mode (0) on custom channel, got %d", app.mobile.devicesViewMode)
+	}
+	for _, want := range []string{"本频道成员", "全部设备", "配对后将加入：默认频道 + Work", "1/1 在线"} {
+		if !tester.HasText(want) {
+			t.Fatalf("expected %q on Devices screen; texts=%v", want, tester.Texts())
+		}
+	}
+
+	// Attempt to remove last remaining member (MacBook Pro) -> blocked by >=1 guard.
+	if err := tester.Click("已加入 MacBook Pro"); err != nil {
+		t.Fatalf("click MacBook Pro member toggle: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("频道至少保留 1 个成员") {
+		t.Fatalf("expected >=1 member guard error; texts=%v", tester.Texts())
+	}
+
+	// Add iPhone 16 to Work channel -> online summary updates to 2/2 在线.
+	if err := tester.Click("加入 iPhone 16"); err != nil {
+		t.Fatalf("click Add iPhone 16: %v", err)
+	}
+	tester.Frame()
+	if !state.Snapshot().ActiveChannel().HasMember("dev-peer-002") {
+		t.Fatalf("expected dev-peer-002 added to ch-work")
+	}
+	if !tester.HasText("2/2 在线") {
+		t.Fatalf("expected updated online summary '2/2 在线'; texts=%v", tester.Texts())
+	}
+
+	// Open My QR sheet -> generates channel-targeted pairing code for ch-work.
+	if err := tester.Click("出示二维码"); err != nil {
+		t.Fatalf("click 出示二维码: %v", err)
+	}
+	tester.Frame()
+	tester.Frame()
+	if !app.mobile.qrSheetOpen || app.pairTargetChannelID != "ch-work" {
+		t.Fatalf("expected QR sheet open targeting ch-work, got open=%v target=%q", app.mobile.qrSheetOpen, app.pairTargetChannelID)
+	}
+	if !tester.HasText("配对后将加入：默认频道 + Work") {
+		t.Fatalf("expected channel target badge inside QR sheet; texts=%v", tester.Texts())
+	}
+	if app.pairToken == nil || app.pairToken.ChannelID != "ch-work" {
+		t.Fatalf("expected generated PairingToken.ChannelID=ch-work, got %+v", app.pairToken)
+	}
+
+	// Close QR sheet, remove iPhone 16, and switch to All Devices mode.
+	app.mobile.qrSheetOpen = false
+	tester.Frame()
+	if err := tester.Click("已加入 iPhone 16"); err != nil {
+		t.Fatalf("click remove iPhone 16: %v", err)
+	}
+	tester.Frame()
+	if state.Snapshot().ActiveChannel().HasMember("dev-peer-002") {
+		t.Fatalf("expected dev-peer-002 removed from ch-work")
+	}
+
+	if err := tester.Click("全部设备"); err != nil {
+		t.Fatalf("switch to All Devices mode: %v", err)
+	}
+	tester.Frame()
+	if app.mobile.devicesViewMode != 1 {
+		t.Fatalf("expected devicesViewMode=1, got %d", app.mobile.devicesViewMode)
+	}
+	if !tester.HasText("配对后将加入：默认频道") || !tester.HasText("已配对") {
+		t.Fatalf("expected All Devices pairing target badge and pool list; texts=%v", tester.Texts())
+	}
+}
+
+func TestMobileSettingsChannelScopedClearHistory(t *testing.T) {
+	api := newMockAppAPI()
+	now := time.Now().UnixMilli()
+	api.channels = append(api.channels, model.Channel{
+		ChannelID: "ch-work",
+		Name:      "Work",
+		Members:   []string{"dev-self-001", "dev-peer-002"},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	api.messages = append(api.messages, model.Message{
+		MsgID:          "msg-work-001",
+		ChannelID:      "ch-work",
+		AuthorDeviceID: "dev-self-001",
+		AuthorName:     "MacBook Pro",
+		Kind:           model.MessageKindText,
+		TextBody:       "Work note",
+		CreatedAt:      now,
+	})
+
+	state := NewState(api)
+	state.Start(context.Background())
+	t.Cleanup(state.Stop)
+	state.SelectChannel("ch-work")
+
+	app := NewApp(state)
+	app.SetMobileStyle(MobileStyleIOSGlass)
+	app.runAsync = func(fn func()) { fn() }
+
+	tester := mygoui.NewTester(app.View, 402, 874)
+	tester.SetInsets(59, 0, 34, 0)
+	tester.Frame()
+
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("open Settings: %v", err)
+	}
+	tester.Frame()
+
+	for _, want := range []string{"清空「Work」的记录", "清空「Work」的聊天记录（保留本地文件）"} {
+		if !tester.HasText(want) {
+			t.Fatalf("expected %q in mobile Settings; texts=%v", want, tester.Texts())
+		}
+	}
+
+	if err := tester.Click("清空「Work」的记录"); err != nil {
+		t.Fatalf("click clear channel history row: %v", err)
+	}
+	tester.Frame()
+	tester.Frame()
+	tester.Advance(600 * time.Millisecond)
+	tester.Frame()
+	if !app.mobile.clearSheetOpen {
+		t.Fatalf("expected clear confirmation ActionSheet open")
+	}
+	if !tester.HasText("清空「Work」的聊天记录？") {
+		t.Fatalf("expected channel-scoped confirmation title; texts=%v", tester.Texts())
+	}
+
+	if err := tester.Click("确认清空「Work」"); err != nil {
+		t.Fatalf("click confirm clear Work history: %v", err)
+	}
+	tester.Frame()
+
+	api.mu.Lock()
+	cleared := append([]string(nil), api.clearedChannels...)
+	api.mu.Unlock()
+	if len(cleared) != 1 || cleared[0] != "ch-work" {
+		t.Fatalf("expected clearedChannels=[ch-work], got %v", cleared)
+	}
+	defMsgs, _ := api.ListChannelMessages(model.DefaultChannelID, 50, "")
+	if len(defMsgs) != 2 {
+		t.Fatalf("expected default channel messages untouched (2), got %d", len(defMsgs))
 	}
 }

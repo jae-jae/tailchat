@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"tailchat/internal/aiapi"
+	"tailchat/internal/model"
 	"tailchat/internal/store"
 	"tailchat/internal/syncproto"
 	"tailchat/internal/transport"
@@ -132,8 +133,9 @@ func main() {
 	}
 
 	var (
-		bridgeMu sync.Mutex
-		bridge   *mobilebridge.Controller
+		bridgeMu   sync.Mutex
+		bridge     *mobilebridge.Controller
+		activeChID = model.DefaultChannelID
 	)
 	defer func() {
 		bridgeMu.Lock()
@@ -153,11 +155,22 @@ func main() {
 	// requires App.Run / App.WhenReady to have started on iOS & Android.
 	if err := ui.RunWithOptions(svc, ui.RunOptions{
 		AI: aiCtrl,
+		OnActiveChannelChanged: func(channelID string) {
+			bridgeMu.Lock()
+			activeChID = channelID
+			b := bridge
+			bridgeMu.Unlock()
+			if b != nil {
+				b.SetActiveChannel(channelID)
+			}
+		},
 		OnReady: func() {
 			b := mobilebridge.Attach(ctx, svc)
 			bridgeMu.Lock()
 			bridge = b
+			chID := activeChID
 			bridgeMu.Unlock()
+			b.SetActiveChannel(chID)
 		},
 		OnShutdown: func() {
 			if aiMgr != nil {

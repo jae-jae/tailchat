@@ -45,10 +45,33 @@ type mobileState struct {
 
 	clearSheetOpen bool
 
+	// Mobile channel switcher & creator bottom sheet state.
+	channelSheetOpen       bool
+	channelSheetView       int // 0 = List, 1 = Create, 2 = Rename
+	channelCreateName      string
+	channelCreateMembers   map[string]bool
+	channelCreateErr       string
+	channelCreateSaving    bool
+	channelRenameID        string
+	channelRenameName      string
+	channelRenameErr       string
+	channelRenameSaving    bool
+	channelDeleteConfirmID string
+	channelSheetErr        string
+	channelSheetBusy       bool
+
+	// Mobile Devices segmented channel membership state.
+	devicesViewMode        int // 0 = This Channel, 1 = All Devices
+	devicesViewInit        bool
+	devicesViewLastChannel string
+	channelMemberErr       string
+	channelMemberBusy      bool
+
 	refreshState    mygoui.RefreshState
 	scrollState     mygoui.ScrollState
 	scrolledInit    bool
 	lastTailID      string
+	lastChannelID   string
 	focusedField    string
 	wasKeyboardOpen bool
 
@@ -56,12 +79,17 @@ type mobileState struct {
 	swipeBackOffset mygoui.Point
 	swipeBackTab    int
 
-	// Async QR scan result handoff (protected by App.asyncMu).
-	scanning        bool
-	pendingScanDone bool
-	pendingScanCode string
-	pendingScanErr  string
-	pendingScanFall bool // true when native scanner is unavailable -> open Paste tab
+	// Async QR scan & channel action handoffs (protected by App.asyncMu).
+	scanning            bool
+	pendingScanDone     bool
+	pendingScanCode     string
+	pendingScanErr      string
+	pendingScanFall     bool // true when native scanner is unavailable -> open Paste tab
+	pendingChActionDone bool
+	pendingChActionKind string
+	pendingChActionErr  string
+	pendingChMemberDone bool
+	pendingChMemberErr  string
 
 	// Mobile settings draft & inline device-name editor state.
 	settingsDraftReady bool
@@ -121,8 +149,36 @@ func (a *App) isAndroidUpdateUI() bool {
 	return a.resolvedMobileStyle() == MobileStyleAndroidFrosted
 }
 
-// openMobileQRSheet opens the mobile QR pairing bottom sheet on the chosen tab (0=My QR, 1=Paste Code).
+// openMobileChannelSheet opens the mobile channel switcher & creator bottom sheet.
+func (a *App) openMobileChannelSheet() {
+	a.mobile.focusedField = ""
+	a.mobile.channelSheetView = 0
+	a.mobile.channelSheetErr = ""
+	a.mobile.channelDeleteConfirmID = ""
+	a.mobile.channelCreateErr = ""
+	a.mobile.channelRenameErr = ""
+	a.mobile.channelSheetOpen = true
+}
+
+// openMobileQRSheet opens the mobile QR pairing bottom sheet on the chosen tab (0=My QR, 1=Paste Code),
+// automatically targeting the active custom channel when opened from This Channel mode.
 func (a *App) openMobileQRSheet(tab int) {
+	targetChID := model.DefaultChannelID
+	if a.mobile.devicesViewMode == 0 && a.state != nil {
+		if activeID := model.NormalizeChannelID(a.state.ActiveChannelID()); activeID != model.DefaultChannelID {
+			targetChID = activeID
+		}
+	}
+	a.openMobileChannelQRSheet(targetChID, tab)
+}
+
+// openMobileChannelQRSheet opens the mobile QR pairing bottom sheet targeting a specific channel.
+func (a *App) openMobileChannelQRSheet(channelID string, tab int) {
+	targetChID := model.NormalizeChannelID(channelID)
+	if model.NormalizeChannelID(a.pairTargetChannelID) != targetChID {
+		a.clearPairingCode()
+	}
+	a.pairTargetChannelID = targetChID
 	a.mobile.qrSheetTab = tab
 	a.mobile.qrSheetOpen = true
 	a.pairErr = ""
@@ -176,7 +232,66 @@ func (a *App) drainMobileAsync() {
 		a.mobile.pendingScanErr = ""
 		a.mobile.pendingScanFall = false
 	}
+	chActionDone := a.mobile.pendingChActionDone
+	chActionKind := a.mobile.pendingChActionKind
+	chActionErr := a.mobile.pendingChActionErr
+	if chActionDone {
+		a.mobile.pendingChActionDone = false
+		a.mobile.pendingChActionKind = ""
+		a.mobile.pendingChActionErr = ""
+	}
+	chMemDone := a.mobile.pendingChMemberDone
+	chMemErr := a.mobile.pendingChMemberErr
+	if chMemDone {
+		a.mobile.pendingChMemberDone = false
+		a.mobile.pendingChMemberErr = ""
+	}
 	a.asyncMu.Unlock()
+
+	if chActionDone {
+		switch chActionKind {
+		case "create":
+			a.mobile.channelCreateSaving = false
+			if chActionErr != "" {
+				a.mobile.channelCreateErr = chActionErr
+			} else {
+				a.mobile.channelCreateErr = ""
+				a.mobile.channelCreateName = ""
+				a.mobile.channelSheetView = 0
+				a.mobile.channelSheetOpen = false
+			}
+		case "rename":
+			a.mobile.channelRenameSaving = false
+			if chActionErr != "" {
+				a.mobile.channelRenameErr = chActionErr
+			} else {
+				a.mobile.channelRenameErr = ""
+				a.mobile.channelRenameID = ""
+				a.mobile.channelSheetView = 0
+			}
+		case "delete":
+			a.mobile.channelSheetBusy = false
+			if chActionErr != "" {
+				a.mobile.channelSheetErr = chActionErr
+			} else {
+				a.mobile.channelSheetErr = ""
+				a.mobile.channelDeleteConfirmID = ""
+			}
+		case "join":
+			a.mobile.channelSheetBusy = false
+			if chActionErr != "" {
+				a.mobile.channelSheetErr = chActionErr
+			} else {
+				a.mobile.channelSheetErr = ""
+				a.mobile.channelSheetOpen = false
+			}
+		}
+	}
+
+	if chMemDone {
+		a.mobile.channelMemberBusy = false
+		a.mobile.channelMemberErr = chMemErr
+	}
 
 	if !scanDone {
 		return
@@ -278,6 +393,22 @@ type mobileStrings struct {
 	UpdateDownloadBtn  string
 	UpdatePermHint     string
 	UpdateBannerAvailF string
+
+	// Mobile channel switcher, devices membership & channel-scoped clear history
+	SwitchChannel         string
+	ChannelsSheetTitle    string
+	NewChannel            string
+	RenameChannel         string
+	RenameChannelTitle    string
+	DeleteChannel         string
+	MemberCount           func(n int) string
+	DevicesTabThisChannel string
+	DevicesTabAll         string
+	ChannelMemberIn       string
+	ChannelMemberAdd      string
+	ClearChannelTitleF    string
+	ClearChannelSubF      string
+	ConfirmClearChannelF  string
 }
 
 func mobileTR(loc Locale) mobileStrings {
@@ -337,6 +468,22 @@ func mobileTR(loc Locale) mobileStrings {
 			UpdateDownloadBtn:  "前往下载",
 			UpdatePermHint:     "请先允许安装未知应用，返回后再点「立即更新」",
 			UpdateBannerAvailF: "发现新版本 v%s",
+			SwitchChannel:      "切换频道",
+			ChannelsSheetTitle: "频道",
+			NewChannel:         "新建频道",
+			RenameChannel:      "重命名",
+			RenameChannelTitle: "重命名频道",
+			DeleteChannel:      "删除频道",
+			MemberCount: func(n int) string {
+				return itoaSmall(n) + " 台设备"
+			},
+			DevicesTabThisChannel: "本频道成员",
+			DevicesTabAll:         "全部设备",
+			ChannelMemberIn:       "已加入",
+			ChannelMemberAdd:      "加入",
+			ClearChannelTitleF:    "清空「%s」的记录",
+			ClearChannelSubF:      "清空「%s」的聊天记录（保留本地文件）",
+			ConfirmClearChannelF:  "确认清空「%s」",
 		}
 	}
 	return mobileStrings{
@@ -394,6 +541,25 @@ func mobileTR(loc Locale) mobileStrings {
 		UpdateDownloadBtn:  "Download",
 		UpdatePermHint:     "Enable 'Install unknown apps', then tap Update again",
 		UpdateBannerAvailF: "v%s available",
+		SwitchChannel:      "Switch Channel",
+		ChannelsSheetTitle: "Channels",
+		NewChannel:         "New Channel",
+		RenameChannel:      "Rename",
+		RenameChannelTitle: "Rename Channel",
+		DeleteChannel:      "Delete Channel",
+		MemberCount: func(n int) string {
+			if n == 1 {
+				return "1 member"
+			}
+			return itoaSmall(n) + " members"
+		},
+		DevicesTabThisChannel: "This Channel",
+		DevicesTabAll:         "All Devices",
+		ChannelMemberIn:       "In Channel",
+		ChannelMemberAdd:      "Add",
+		ClearChannelTitleF:    "Clear \"%s\" History",
+		ClearChannelSubF:      "Clear \"%s\" history (keeps local files)",
+		ConfirmClearChannelF:  "Clear #%s History",
 	}
 }
 

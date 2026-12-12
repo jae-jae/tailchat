@@ -56,6 +56,7 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 
 	// Hardware back / Escape on secondary screens returns cleanly to the Transfer stream.
 	if tab != mobileTabTransfer &&
+		!a.mobile.channelSheetOpen &&
 		!a.mobile.qrSheetOpen &&
 		!a.mobile.actionSheetOpen &&
 		!a.mobile.clearSheetOpen &&
@@ -118,7 +119,7 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 				subPage.Shadow(-8, 0, 24, 0, mygoui.RGBA(0, 0, 0, 0.22))
 			}
 
-			canSwipeBack := !a.mobile.qrSheetOpen && !a.mobile.actionSheetOpen && !a.mobile.clearSheetOpen && !a.lightboxOpen
+			canSwipeBack := !a.mobile.channelSheetOpen && !a.mobile.qrSheetOpen && !a.mobile.actionSheetOpen && !a.mobile.clearSheetOpen && !a.lightboxOpen
 			if canSwipeBack && winW > 0 {
 				subPage.Draggable(&a.mobile.swipeBackOffset, mygoui.DraggableOptions{
 					Axis:   mygoui.Horizontal,
@@ -152,6 +153,7 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 		})
 
 	// Mobile modal sheets, lightbox, and toast overlay.
+	a.renderMobileChannelSheet(c, snap, p)
 	a.renderMobileQRSheet(c, snap, p)
 	a.renderMobileActionSheet(c, snap, p, ms)
 	a.renderMobileLightbox(c, snap)
@@ -280,6 +282,19 @@ func (a *App) renderMobileAndroidUpdateBanner(c *mygoui.Context, snap ViewSnapsh
 
 func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, top, sideInset float32) {
 	t := tr(snap.Locale)
+	activeCh := snap.ActiveChannel()
+	activeName := ChannelDisplayName(activeCh, snap.Locale)
+	activeID := model.NormalizeChannelID(activeCh.ChannelID)
+
+	totalOtherUnread := 0
+	for _, ch := range snap.JoinedChannels {
+		if ch.ChannelID == activeID {
+			continue
+		}
+		if cnt := snap.UnreadCounts[ch.ChannelID]; cnt > 0 {
+			totalOtherUnread += cnt
+		}
+	}
 
 	mygoui.Row(c.Key("mobile-top-bar")).
 		Absolute().
@@ -287,26 +302,58 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 		Left(sideInset).
 		Right(sideInset).
 		Height(44).
+		Gap(10).
 		Justify(mygoui.SpaceBetween).
 		AlignItems(mygoui.Center).
 		PassThrough().
 		Children(func() {
-			// Left: clean TailChat brand pill (no duplicate online count — badge lives on Devices icon).
-			pill := mygoui.Row(c.Key("mobile-top-pill")).
+			// Left: tappable Channel Switcher Glass Capsule (# <ChannelName> + chevron + other-channel unread badge).
+			chBtn := mygoui.ButtonBase(c.Key("mobile-btn-channel-switcher")).
 				Height(42).
-				Padding(0, 16).
+				Padding(0, 12).
+				Gap(6).
 				AlignItems(mygoui.Center).
-				Shrink(0)
-			a.applyMobileChrome(pill, p, 21, false)
-			pill.Children(func() {
-				mygoui.Text(c, "TailChat").
-					FontSize(16.5).
+				Shrink(1).
+				MinWidth(0).
+				Cursor(mygoui.CursorPointer).
+				Label(activeName)
+			a.applyMobileChrome(chBtn, p, 21, true)
+			chBtn.Children(func() {
+				mygoui.Icon(c, iconHash).Size(15, 15).TextColor(p.Accent).Shrink(0)
+				mygoui.Text(c, activeName).
+					FontSize(15.5).
 					Bold().
 					TextColor(p.Ink).
-					NoWrap()
+					SingleLine().
+					Shrink(1).
+					MinWidth(0)
+				mygoui.Icon(c, iconChevronDown).Size(14, 14).TextColor(p.InkSecondary).Shrink(0)
+				if totalOtherUnread > 0 {
+					unreadTxt := itoaSmall(totalOtherUnread)
+					if totalOtherUnread > 99 {
+						unreadTxt = "99+"
+					}
+					mygoui.Row(c.Key("mobile-channel-unread-badge")).
+						Padding(1, 6).
+						Radius(99).
+						Background(p.AccentSolid).
+						Justify(mygoui.Center).
+						AlignItems(mygoui.Center).
+						Shrink(0).
+						Children(func() {
+							mygoui.Text(c, unreadTxt).
+								FontSize(10.5).
+								Bold().
+								TextColor(mygoui.Hex("#FFFFFF")).
+								NoWrap()
+						})
+				}
 			})
+			if chBtn.Clicked() {
+				a.openMobileChannelSheet()
+			}
 
-			// Right: Liquid Glass / Frosted 3-button action capsule (Search · Devices[badge] · Settings).
+			// Right: Liquid Glass / Frosted 3-button action capsule (Search · Devices[channel badge] · Settings).
 			capsule := mygoui.Row(c.Key("mobile-top-actions")).
 				Height(42).
 				Padding(3).
@@ -346,7 +393,7 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 					}
 				}
 
-				// 2. Devices button (with live green online count badge when OnlineCount > 0)
+				// 2. Devices button (with live channel-scoped online count badge when ChannelOnlineCount > 0)
 				devBtn := mygoui.ButtonBase(c.Key("mobile-btn-devices")).
 					Size(36, 36).
 					Radius(18).
@@ -360,15 +407,12 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 				}
 				devBtn.Background(devBg).Children(func() {
 					mygoui.Icon(c, iconLaptop).Size(18, 18).TextColor(p.Ink)
-					if snap.OnlineCount > 0 {
-						badgeText := itoaSmall(snap.OnlineCount)
-						if snap.OnlineCount > 9 {
+					if snap.ChannelOnlineCount > 0 {
+						badgeText := itoaSmall(snap.ChannelOnlineCount)
+						if snap.ChannelOnlineCount > 9 {
 							badgeText = "9+"
 						}
-						badgeColor := p.Direct
-						if !snap.HasDirect && snap.HasDERP {
-							badgeColor = p.DERP
-						}
+						badgeColor, _, _, _ := channelStatusColors(p, snap)
 						mygoui.Row(c).
 							Absolute().
 							Top(2).
@@ -394,6 +438,9 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 				if devBtn.Clicked() {
 					a.mobile.focusedField = ""
 					a.mobile.swipeBackOffset = mygoui.Point{}
+					a.mobile.channelMemberErr = ""
+					a.devicesErr = ""
+					a.initMobileDevicesModeForChannel(snap.ActiveChannelID)
 					a.mobile.activeTab = mobileTabDevices
 				}
 
@@ -535,6 +582,14 @@ func (a *App) renderMobileTransferTab(
 	bottomPad := max(bottom, 10) + 74
 	if keyboardOpen {
 		bottomPad = bottom + 68
+	}
+
+	activeChID := model.NormalizeChannelID(snap.ActiveChannelID)
+	if a.mobile.lastChannelID != activeChID {
+		a.mobile.lastChannelID = activeChID
+		a.mobile.scrollState = mygoui.ScrollState{}
+		a.mobile.scrolledInit = false
+		a.mobile.lastTailID = ""
 	}
 
 	var tailID string
@@ -1569,4 +1624,796 @@ func (a *App) renderMobileLightbox(c *mygoui.Context, snap ViewSnapshot) {
 			})
 		})
 	})
+}
+
+func (a *App) renderMobileChannelSheet(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) {
+	mt := mobileTR(snap.Locale)
+	t := tr(snap.Locale)
+
+	sheetLabel := mt.ChannelsSheetTitle
+	switch a.mobile.channelSheetView {
+	case 1:
+		sheetLabel = t.NewChannelTitle
+	case 2:
+		sheetLabel = mt.RenameChannelTitle
+	}
+
+	mobile.Sheet(c, &a.mobile.channelSheetOpen, mobile.SheetOptions{
+		Detents: []float32{0.68, 0.92},
+		Label:   sheetLabel,
+	}, func() {
+		mygoui.Scroll(c.Key("mobile-channel-sheet-scroll")).Fill().Children(func() {
+			mygoui.Column(c).
+				FillWidth().
+				Padding(8, 18, 24, 18).
+				Gap(16).
+				Children(func() {
+					switch a.mobile.channelSheetView {
+					case 1:
+						a.renderMobileChannelCreateView(c, snap, p, t, mt)
+					case 2:
+						a.renderMobileChannelRenameView(c, snap, p, t, mt)
+					default:
+						a.renderMobileChannelListView(c, snap, p, t, mt)
+					}
+				})
+		})
+	})
+}
+
+func (a *App) renderMobileChannelListView(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	t uiStrings,
+	mt mobileStrings,
+) {
+	mygoui.Row(c.Key("mobile-channel-sheet-header")).
+		FillWidth().
+		AlignItems(mygoui.Center).
+		Justify(mygoui.SpaceBetween).
+		Children(func() {
+			mygoui.Text(c, mt.ChannelsSheetTitle).
+				FontSize(18).
+				Bold().
+				TextColor(p.Ink)
+
+			newBtn := mygoui.ButtonBase(c.Key("mobile-btn-new-channel"))
+			newBg := p.AccentSoft
+			if newBtn.Pressed() {
+				newBg = p.AccentSoftPress
+			}
+			newBtn.Height(34).
+				Padding(0, 12).
+				Gap(5).
+				Radius(99).
+				Background(newBg).
+				Border(1, p.AccentBorder).
+				AlignItems(mygoui.Center).
+				Cursor(mygoui.CursorPointer).
+				Label(mt.NewChannel).
+				Children(func() {
+					mygoui.Icon(c, iconPlus).Size(14, 14).TextColor(p.Accent)
+					mygoui.Text(c, mt.NewChannel).
+						FontSize(12.5).
+						FontWeight(600).
+						TextColor(p.Accent).
+						NoWrap()
+				})
+			if newBtn.Clicked() {
+				a.mobile.channelCreateName = ""
+				a.mobile.channelCreateErr = ""
+				a.mobile.channelCreateSaving = false
+				a.mobile.channelCreateMembers = make(map[string]bool, len(snap.Devices))
+				if snap.Identity.DeviceID != "" {
+					a.mobile.channelCreateMembers[snap.Identity.DeviceID] = true
+				}
+				a.mobile.channelDeleteConfirmID = ""
+				a.mobile.channelSheetView = 1
+			}
+		})
+
+	if len(snap.JoinedChannels) > 0 {
+		mygoui.Column(c.Key("mobile-joined-channels-card")).
+			FillWidth().
+			Radius(18).
+			Background(p.Surface).
+			Border(1, p.Border).
+			Clip().
+			Dividers(1, p.Border).
+			Children(func() {
+				for _, ch := range snap.JoinedChannels {
+					a.renderMobileJoinedChannelRow(c, snap, ch, p, t, mt)
+				}
+			})
+	}
+
+	if a.mobile.channelSheetErr != "" {
+		mygoui.Text(c, a.mobile.channelSheetErr).
+			FontSize(12).
+			TextColor(p.Danger).
+			Wrap().
+			Padding(0, 4, 0, 4)
+	}
+
+	if len(snap.OtherChannels) > 0 {
+		mygoui.Column(c.Key("mobile-other-channels-section")).FillWidth().Gap(8).Children(func() {
+			mygoui.Text(c, t.OtherChannelsTitle).
+				FontSize(12.5).
+				FontWeight(600).
+				TextColor(p.InkSecondary).
+				Padding(2, 4, 0, 4)
+
+			mygoui.Column(c.Key("mobile-other-channels-card")).
+				FillWidth().
+				Radius(18).
+				Background(p.Surface).
+				Border(1, p.Border).
+				Clip().
+				Dividers(1, p.Border).
+				Children(func() {
+					for _, ch := range snap.OtherChannels {
+						a.renderMobileOtherChannelRow(c, snap, ch, p, t, mt)
+					}
+				})
+		})
+	}
+}
+
+func (a *App) renderMobileJoinedChannelRow(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	ch model.Channel,
+	p *zenPalette,
+	t uiStrings,
+	mt mobileStrings,
+) {
+	activeID := model.NormalizeChannelID(snap.ActiveChannelID)
+	active := ch.ChannelID == activeID
+	isDefault := ch.IsDefault || ch.ChannelID == model.DefaultChannelID
+	dispName := ChannelDisplayName(ch, snap.Locale)
+	unread := snap.UnreadCounts[ch.ChannelID]
+
+	mygoui.Column(c.Key("mobile-ch-item-" + ch.ChannelID)).FillWidth().Children(func() {
+		rowBg := mygoui.RGBA(0, 0, 0, 0)
+		if active {
+			rowBg = p.AccentSoft.Alpha(0.55)
+		}
+		mygoui.Row(c).
+			FillWidth().
+			Padding(6, 10, 6, 8).
+			Gap(4).
+			Background(rowBg).
+			AlignItems(mygoui.Center).
+			Children(func() {
+				selectBtn := mygoui.ButtonBase(c.Key("mobile-ch-select-" + ch.ChannelID))
+				btnBg := mygoui.RGBA(0, 0, 0, 0)
+				if selectBtn.Pressed() {
+					btnBg = p.InputFill
+				}
+				selectBtn.Grow(1).
+					MinWidth(0).
+					Padding(8, 8).
+					Gap(10).
+					Radius(12).
+					Background(btnBg).
+					AlignItems(mygoui.Center).
+					Cursor(mygoui.CursorPointer).
+					Label(dispName).
+					Children(func() {
+						hashColor := p.InkSecondary
+						if active {
+							hashColor = p.Accent
+						}
+						mygoui.Row(c).
+							Size(32, 32).
+							Radius(10).
+							Background(p.SurfaceSubtle).
+							Border(1, p.Border).
+							Justify(mygoui.Center).
+							AlignItems(mygoui.Center).
+							Shrink(0).
+							Children(func() {
+								mygoui.Icon(c, iconHash).Size(15, 15).TextColor(hashColor)
+							})
+
+						mygoui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							mygoui.Text(c, dispName).
+								FontSize(14.5).
+								FontWeight(600).
+								TextColor(p.Ink).
+								SingleLine()
+							mygoui.Text(c, mt.MemberCount(len(ch.Members))).
+								FontSize(11.5).
+								TextColor(p.InkSecondary).
+								SingleLine()
+						})
+
+						if unread > 0 && !active {
+							badge := itoaSmall(unread)
+							if unread > 99 {
+								badge = "99+"
+							}
+							mygoui.Row(c).
+								Padding(2, 7).
+								Radius(99).
+								Background(p.AccentSolid).
+								Shrink(0).
+								Children(func() {
+									mygoui.Text(c, badge).
+										FontSize(10.5).
+										Bold().
+										TextColor(mygoui.Hex("#FFFFFF")).
+										NoWrap()
+								})
+						}
+						if active {
+							mygoui.Icon(c, iconCheck).Size(16, 16).TextColor(p.Accent).Shrink(0)
+						}
+					})
+				if selectBtn.Clicked() {
+					a.mobile.channelSheetOpen = false
+					a.mobile.channelDeleteConfirmID = ""
+					a.mobile.channelSheetErr = ""
+					a.selectChannelAsync(ch.ChannelID)
+				}
+
+				// Quick action: Rename (works on both default and custom channels).
+				renameBtn := mygoui.ButtonBase(c.Key("mobile-ch-rename-" + ch.ChannelID))
+				renBg := p.SurfaceSubtle
+				if renameBtn.Pressed() {
+					renBg = p.InputFill
+				}
+				renameBtn.Size(32, 32).
+					Radius(10).
+					Background(renBg).
+					Border(1, p.Border).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Shrink(0).
+					Cursor(mygoui.CursorPointer).
+					Label(fmt.Sprintf("%s #%s", mt.RenameChannel, dispName)).
+					Children(func() {
+						mygoui.Icon(c, mobileIconPencil).Size(14, 14).TextColor(p.InkSecondary)
+					})
+				if renameBtn.Clicked() {
+					a.mobile.channelRenameID = ch.ChannelID
+					a.mobile.channelRenameName = ch.Name
+					a.mobile.channelRenameErr = ""
+					a.mobile.channelDeleteConfirmID = ""
+					a.mobile.channelSheetView = 2
+				}
+
+				// Quick action: Delete (custom channels only).
+				if !isDefault {
+					delBtn := mygoui.ButtonBase(c.Key("mobile-ch-delete-" + ch.ChannelID))
+					delBg := p.DangerSoft
+					if delBtn.Pressed() {
+						delBg = p.DangerSoftPress
+					}
+					delBtn.Size(32, 32).
+						Radius(10).
+						Background(delBg).
+						Border(1, p.DangerBorder).
+						Justify(mygoui.Center).
+						AlignItems(mygoui.Center).
+						Shrink(0).
+						Cursor(mygoui.CursorPointer).
+						Label(fmt.Sprintf("%s #%s", mt.DeleteChannel, dispName)).
+						Children(func() {
+							mygoui.Icon(c, iconTrash).Size(14, 14).TextColor(p.Danger)
+						})
+					if delBtn.Clicked() {
+						a.mobile.channelSheetErr = ""
+						if a.mobile.channelDeleteConfirmID == ch.ChannelID {
+							a.mobile.channelDeleteConfirmID = ""
+						} else {
+							a.mobile.channelDeleteConfirmID = ch.ChannelID
+						}
+					}
+				}
+			})
+
+		if !isDefault && a.mobile.channelDeleteConfirmID == ch.ChannelID {
+			mygoui.Column(c.Key("mobile-ch-del-confirm-" + ch.ChannelID)).
+				FillWidth().
+				Padding(10, 14, 12, 14).
+				Gap(8).
+				Background(p.DangerSoft).
+				Children(func() {
+					mygoui.Text(c, fmt.Sprintf(t.DeleteChannelConfirmTitleF, dispName)).
+						FontSize(13).
+						Bold().
+						TextColor(p.DangerDark)
+					mygoui.Text(c, t.DeleteChannelConfirmBody).
+						FontSize(11.5).
+						TextColor(p.InkSecondary).
+						Wrap()
+					mygoui.Row(c).FillWidth().Gap(8).Justify(mygoui.End).Children(func() {
+						cancelBtn := mygoui.ButtonBase(c.Key("mobile-ch-del-cancel-" + ch.ChannelID)).
+							Height(32).
+							Padding(0, 12).
+							Radius(10).
+							Background(p.Surface).
+							Border(1, p.BorderStrong).
+							Justify(mygoui.Center).
+							AlignItems(mygoui.Center).
+							Cursor(mygoui.CursorPointer).
+							Label(mt.Cancel).
+							Children(func() {
+								mygoui.Text(c, mt.Cancel).FontSize(12.5).FontWeight(600).TextColor(p.Ink).NoWrap()
+							})
+						if cancelBtn.Clicked() {
+							a.mobile.channelDeleteConfirmID = ""
+						}
+
+						confirmBtn := mygoui.ButtonBase(c.Key("mobile-ch-del-ok-" + ch.ChannelID)).
+							Height(32).
+							Padding(0, 12).
+							Radius(10).
+							Background(p.DangerSolid).
+							Justify(mygoui.Center).
+							AlignItems(mygoui.Center).
+							Disabled(a.mobile.channelSheetBusy).
+							Label(t.ConfirmDeleteBtn)
+						if !a.mobile.channelSheetBusy {
+							confirmBtn.Cursor(mygoui.CursorPointer)
+						}
+						confirmBtn.Children(func() {
+							mygoui.Text(c, t.ConfirmDeleteBtn).FontSize(12.5).FontWeight(600).TextColor(mygoui.Hex("#FFFFFF")).NoWrap()
+						})
+						if confirmBtn.Clicked() && !a.mobile.channelSheetBusy {
+							a.deleteMobileChannelAsync(ch.ChannelID)
+						}
+					})
+				})
+		}
+	})
+}
+
+func (a *App) renderMobileOtherChannelRow(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	ch model.Channel,
+	p *zenPalette,
+	t uiStrings,
+	mt mobileStrings,
+) {
+	dispName := ChannelDisplayName(ch, snap.Locale)
+	mygoui.Row(c.Key("mobile-other-ch-"+ch.ChannelID)).
+		FillWidth().
+		Padding(10, 14).
+		Gap(10).
+		AlignItems(mygoui.Center).
+		Children(func() {
+			mygoui.Row(c).
+				Size(32, 32).
+				Radius(10).
+				Background(p.SurfaceSubtle).
+				Border(1, p.Border).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Shrink(0).
+				Children(func() {
+					mygoui.Icon(c, iconHash).Size(15, 15).TextColor(p.InkMuted)
+				})
+
+			mygoui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				mygoui.Text(c, dispName).
+					FontSize(14).
+					FontWeight(600).
+					TextColor(p.Ink).
+					SingleLine()
+				mygoui.Text(c, mt.MemberCount(len(ch.Members))).
+					FontSize(11.5).
+					TextColor(p.InkSecondary).
+					SingleLine()
+			})
+
+			joinBtn := mygoui.ButtonBase(c.Key("mobile-ch-join-" + ch.ChannelID))
+			joinBg := p.AccentSolid
+			if a.mobile.channelSheetBusy {
+				joinBg = p.InkMuted
+			} else if joinBtn.Pressed() {
+				joinBg = p.AccentPressed
+			}
+			joinBtn.Height(32).
+				Padding(0, 14).
+				Radius(99).
+				Background(joinBg).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Shrink(0).
+				Disabled(a.mobile.channelSheetBusy).
+				Label(t.JoinChannelBtn)
+			if !a.mobile.channelSheetBusy {
+				joinBtn.Cursor(mygoui.CursorPointer)
+			}
+			joinBtn.Children(func() {
+				mygoui.Text(c, t.JoinChannelBtn).
+					FontSize(12.5).
+					FontWeight(600).
+					TextColor(mygoui.Hex("#FFFFFF")).
+					NoWrap()
+			})
+			if joinBtn.Clicked() && !a.mobile.channelSheetBusy {
+				a.joinMobileChannelAsync(ch.ChannelID, snap.Identity.DeviceID)
+			}
+		})
+}
+
+func (a *App) renderMobileChannelCreateView(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	t uiStrings,
+	mt mobileStrings,
+) {
+	mygoui.Row(c).FillWidth().AlignItems(mygoui.Center).Gap(8).Children(func() {
+		backBtn := mygoui.ButtonBase(c.Key("mobile-ch-create-back")).
+			Size(34, 34).
+			Radius(17).
+			Background(p.Surface).
+			Border(1, p.Border).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Cursor(mygoui.CursorPointer).
+			Label(mt.Back).
+			Children(func() {
+				mygoui.Icon(c, mobileIconChevronLeft).Size(17, 17).TextColor(p.Ink)
+			})
+		if backBtn.Clicked() {
+			a.mobile.focusedField = ""
+			a.mobile.channelCreateErr = ""
+			a.mobile.channelSheetView = 0
+		}
+
+		mygoui.Text(c, t.NewChannelTitle).
+			FontSize(17).
+			Bold().
+			TextColor(p.Ink)
+	})
+
+	mygoui.Column(c).FillWidth().Gap(6).Children(func() {
+		mygoui.Text(c, t.ChannelNameLabel).FontSize(12.5).FontWeight(600).TextColor(p.InkSecondary)
+		mygoui.Row(c).
+			FillWidth().
+			Radius(13).
+			Background(p.InputFill).
+			Border(1, p.BorderStrong).
+			Padding(10, 12).
+			AlignItems(mygoui.Center).
+			Children(func() {
+				mygoui.TextInputBase(c.Key("mobile-ch-create-name"), &a.mobile.channelCreateName).
+					Placeholder(t.ChannelNamePlace).
+					Label(t.ChannelNameLabel).
+					FocusBind(&a.mobile.focusedField, "mobile-ch-create-name").
+					FillWidth().
+					FontSize(14).
+					TextColor(p.Ink)
+			})
+	})
+
+	mygoui.Column(c).FillWidth().Gap(6).Children(func() {
+		mygoui.Text(c, t.ChannelInitialMembers).FontSize(12.5).FontWeight(600).TextColor(p.InkSecondary)
+		mygoui.Column(c.Key("mobile-ch-create-members-card")).
+			FillWidth().
+			Radius(16).
+			Background(p.Surface).
+			Border(1, p.Border).
+			Clip().
+			Dividers(1, p.Border).
+			Children(func() {
+				if a.mobile.channelCreateMembers == nil {
+					a.mobile.channelCreateMembers = make(map[string]bool, len(snap.Devices))
+					if snap.Identity.DeviceID != "" {
+						a.mobile.channelCreateMembers[snap.Identity.DeviceID] = true
+					}
+				}
+				for _, dev := range snap.Devices {
+					isSelf := dev.IsSelf || (snap.Identity.DeviceID != "" && dev.DeviceID == snap.Identity.DeviceID)
+					label := strings.TrimSpace(dev.Name)
+					if label == "" {
+						label = shortID(dev.DeviceID)
+					}
+					if isSelf {
+						label += " (" + t.ThisDevice + ")"
+					}
+					checked := a.mobile.channelCreateMembers[dev.DeviceID]
+					mygoui.Row(c.Key("mobile-ch-create-dev-" + dev.DeviceID)).
+						FillWidth().
+						Padding(10, 14).
+						AlignItems(mygoui.Center).
+						Children(func() {
+							mygoui.Checkbox(c.Key("mobile-chk-create-ch-"+dev.DeviceID), &checked, label)
+						})
+					a.mobile.channelCreateMembers[dev.DeviceID] = checked
+				}
+			})
+	})
+
+	if a.mobile.channelCreateErr != "" {
+		mygoui.Text(c, a.mobile.channelCreateErr).FontSize(12).TextColor(p.Danger).Wrap()
+	}
+
+	mygoui.Row(c).FillWidth().Gap(10).Children(func() {
+		cancelBtn := mygoui.ButtonBase(c.Key("mobile-ch-create-cancel")).
+			Grow(1).
+			Basis(0).
+			Height(44).
+			Radius(14).
+			Background(p.Surface).
+			Border(1, p.BorderStrong).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Cursor(mygoui.CursorPointer).
+			Label(mt.Cancel).
+			Children(func() {
+				mygoui.Text(c, mt.Cancel).FontSize(14).FontWeight(600).TextColor(p.Ink).NoWrap()
+			})
+		if cancelBtn.Clicked() && !a.mobile.channelCreateSaving {
+			a.mobile.focusedField = ""
+			a.mobile.channelCreateErr = ""
+			a.mobile.channelSheetView = 0
+		}
+
+		submitBtn := mygoui.ButtonBase(c.Key("mobile-ch-create-submit"))
+		subBg := p.AccentSolid
+		if a.mobile.channelCreateSaving {
+			subBg = p.InkMuted
+		} else if submitBtn.Pressed() {
+			subBg = p.AccentPressed
+		}
+		submitBtn.Grow(1).
+			Basis(0).
+			Height(44).
+			Radius(14).
+			Background(subBg).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Disabled(a.mobile.channelCreateSaving).
+			Label(t.CreateChannelBtn)
+		if !a.mobile.channelCreateSaving {
+			submitBtn.Cursor(mygoui.CursorPointer)
+		}
+		submitBtn.Children(func() {
+			mygoui.Text(c, t.CreateChannelBtn).FontSize(14).FontWeight(600).TextColor(mygoui.Hex("#FFFFFF")).NoWrap()
+		})
+		if submitBtn.Clicked() && !a.mobile.channelCreateSaving {
+			a.submitMobileCreateChannel(snap, t)
+		}
+	})
+}
+
+func (a *App) renderMobileChannelRenameView(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	t uiStrings,
+	mt mobileStrings,
+) {
+	targetID := model.NormalizeChannelID(a.mobile.channelRenameID)
+	isDefault := targetID == model.DefaultChannelID
+	for _, ch := range snap.Channels {
+		if ch.ChannelID == targetID {
+			isDefault = ch.IsDefault || ch.ChannelID == model.DefaultChannelID
+			break
+		}
+	}
+
+	mygoui.Row(c).FillWidth().AlignItems(mygoui.Center).Gap(8).Children(func() {
+		backBtn := mygoui.ButtonBase(c.Key("mobile-ch-rename-back")).
+			Size(34, 34).
+			Radius(17).
+			Background(p.Surface).
+			Border(1, p.Border).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Cursor(mygoui.CursorPointer).
+			Label(mt.Back).
+			Children(func() {
+				mygoui.Icon(c, mobileIconChevronLeft).Size(17, 17).TextColor(p.Ink)
+			})
+		if backBtn.Clicked() {
+			a.mobile.focusedField = ""
+			a.mobile.channelRenameErr = ""
+			a.mobile.channelSheetView = 0
+		}
+
+		mygoui.Text(c, mt.RenameChannelTitle).
+			FontSize(17).
+			Bold().
+			TextColor(p.Ink)
+	})
+
+	mygoui.Column(c).FillWidth().Gap(6).Children(func() {
+		mygoui.Text(c, t.ChannelRenameLabel).FontSize(12.5).FontWeight(600).TextColor(p.InkSecondary)
+		placeholder := t.ChannelNamePlace
+		if isDefault {
+			placeholder = t.DefaultChannelName
+		}
+		var in mygoui.Element
+		mygoui.Row(c).
+			FillWidth().
+			Radius(13).
+			Background(p.InputFill).
+			Border(1, p.BorderStrong).
+			Padding(10, 12).
+			AlignItems(mygoui.Center).
+			Children(func() {
+				in = mygoui.TextInputBase(c.Key("mobile-ch-rename-input"), &a.mobile.channelRenameName).
+					Placeholder(placeholder).
+					Label(t.ChannelRenameLabel).
+					FocusBind(&a.mobile.focusedField, "mobile-ch-rename-input").
+					FillWidth().
+					FontSize(14).
+					TextColor(p.Ink)
+			})
+		if isDefault {
+			mygoui.Text(c, t.ChannelRenameHintDefault).FontSize(11.5).TextColor(p.InkMuted).Wrap()
+		}
+		if in.Submitted() && !a.mobile.channelRenameSaving {
+			a.submitMobileRenameChannel(targetID, isDefault, t)
+		}
+	})
+
+	if a.mobile.channelRenameErr != "" {
+		mygoui.Text(c, a.mobile.channelRenameErr).FontSize(12).TextColor(p.Danger).Wrap()
+	}
+
+	mygoui.Row(c).FillWidth().Gap(10).Children(func() {
+		cancelBtn := mygoui.ButtonBase(c.Key("mobile-ch-rename-cancel")).
+			Grow(1).
+			Basis(0).
+			Height(44).
+			Radius(14).
+			Background(p.Surface).
+			Border(1, p.BorderStrong).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Cursor(mygoui.CursorPointer).
+			Label(mt.Cancel).
+			Children(func() {
+				mygoui.Text(c, mt.Cancel).FontSize(14).FontWeight(600).TextColor(p.Ink).NoWrap()
+			})
+		if cancelBtn.Clicked() && !a.mobile.channelRenameSaving {
+			a.mobile.focusedField = ""
+			a.mobile.channelRenameErr = ""
+			a.mobile.channelSheetView = 0
+		}
+
+		saveBtn := mygoui.ButtonBase(c.Key("mobile-ch-rename-save"))
+		saveBg := p.AccentSolid
+		if a.mobile.channelRenameSaving {
+			saveBg = p.InkMuted
+		} else if saveBtn.Pressed() {
+			saveBg = p.AccentPressed
+		}
+		saveBtn.Grow(1).
+			Basis(0).
+			Height(44).
+			Radius(14).
+			Background(saveBg).
+			Justify(mygoui.Center).
+			AlignItems(mygoui.Center).
+			Disabled(a.mobile.channelRenameSaving).
+			Label(mt.Save)
+		if !a.mobile.channelRenameSaving {
+			saveBtn.Cursor(mygoui.CursorPointer)
+		}
+		saveBtn.Children(func() {
+			mygoui.Text(c, mt.Save).FontSize(14).FontWeight(600).TextColor(mygoui.Hex("#FFFFFF")).NoWrap()
+		})
+		if saveBtn.Clicked() && !a.mobile.channelRenameSaving {
+			a.submitMobileRenameChannel(targetID, isDefault, t)
+		}
+	})
+}
+
+func (a *App) submitMobileCreateChannel(snap ViewSnapshot, t uiStrings) {
+	name := strings.TrimSpace(a.mobile.channelCreateName)
+	if name == "" {
+		a.mobile.channelCreateErr = t.ErrChannelNameEmpty
+		return
+	}
+	var memberIDs []string
+	for _, dev := range snap.Devices {
+		if a.mobile.channelCreateMembers[dev.DeviceID] {
+			memberIDs = append(memberIDs, dev.DeviceID)
+		}
+	}
+	if len(memberIDs) == 0 && snap.Identity.DeviceID != "" {
+		memberIDs = append(memberIDs, snap.Identity.DeviceID)
+	}
+	if len(memberIDs) == 0 {
+		a.mobile.channelCreateErr = t.ErrChannelMinOneMember
+		return
+	}
+	a.mobile.focusedField = ""
+	a.mobile.channelCreateErr = ""
+	a.mobile.channelCreateSaving = true
+	a.dispatchAsync(func() {
+		ch, err := a.state.CreateChannel(context.Background(), name, memberIDs)
+		if err == nil && ch != nil {
+			a.state.SelectChannel(ch.ChannelID)
+		}
+		a.asyncMu.Lock()
+		a.mobile.pendingChActionDone = true
+		a.mobile.pendingChActionKind = "create"
+		if err != nil {
+			a.mobile.pendingChActionErr = err.Error()
+		} else {
+			a.mobile.pendingChActionErr = ""
+		}
+		a.asyncMu.Unlock()
+		a.invalidate()
+	})
+	a.drainMobileAsync()
+}
+
+func (a *App) submitMobileRenameChannel(targetID string, isDefault bool, t uiStrings) {
+	trimmed := strings.TrimSpace(a.mobile.channelRenameName)
+	if !isDefault && trimmed == "" {
+		a.mobile.channelRenameErr = t.ErrChannelNameEmpty
+		return
+	}
+	a.mobile.focusedField = ""
+	a.mobile.channelRenameErr = ""
+	a.mobile.channelRenameSaving = true
+	a.dispatchAsync(func() {
+		err := a.state.RenameChannel(context.Background(), targetID, trimmed)
+		a.asyncMu.Lock()
+		a.mobile.pendingChActionDone = true
+		a.mobile.pendingChActionKind = "rename"
+		if err != nil {
+			a.mobile.pendingChActionErr = err.Error()
+		} else {
+			a.mobile.pendingChActionErr = ""
+		}
+		a.asyncMu.Unlock()
+		a.invalidate()
+	})
+	a.drainMobileAsync()
+}
+
+func (a *App) deleteMobileChannelAsync(channelID string) {
+	a.mobile.channelSheetErr = ""
+	a.mobile.channelSheetBusy = true
+	a.dispatchAsync(func() {
+		err := a.state.DeleteChannel(context.Background(), channelID)
+		a.asyncMu.Lock()
+		a.mobile.pendingChActionDone = true
+		a.mobile.pendingChActionKind = "delete"
+		if err != nil {
+			a.mobile.pendingChActionErr = err.Error()
+		} else {
+			a.mobile.pendingChActionErr = ""
+		}
+		a.asyncMu.Unlock()
+		a.invalidate()
+	})
+	a.drainMobileAsync()
+}
+
+func (a *App) joinMobileChannelAsync(channelID, selfDeviceID string) {
+	a.mobile.channelSheetErr = ""
+	a.mobile.channelSheetBusy = true
+	a.dispatchAsync(func() {
+		err := a.state.AddChannelMember(context.Background(), channelID, selfDeviceID)
+		if err == nil {
+			a.state.SelectChannel(channelID)
+			a.state.SetToast(tr(a.state.Locale()).ToastChannelJoined, false)
+		}
+		a.asyncMu.Lock()
+		a.mobile.pendingChActionDone = true
+		a.mobile.pendingChActionKind = "join"
+		if err != nil {
+			a.mobile.pendingChActionErr = err.Error()
+		} else {
+			a.mobile.pendingChActionErr = ""
+		}
+		a.asyncMu.Unlock()
+		a.invalidate()
+	})
+	a.drainMobileAsync()
 }

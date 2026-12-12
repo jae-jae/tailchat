@@ -27,6 +27,9 @@ func Run(api model.AppAPI, onReady func()) error {
 func RunWithOptions(api model.AppAPI, opts RunOptions) error {
 	rootCtx, cancelRoot := context.WithCancel(context.Background())
 	state := NewState(api)
+	if opts.OnActiveChannelChanged != nil {
+		state.SetOnActiveChannelChanged(opts.OnActiveChannelChanged)
+	}
 	if isDesktopPlatform() && opts.AI != nil {
 		state.SetAIController(opts.AI)
 	}

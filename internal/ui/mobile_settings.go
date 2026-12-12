@@ -115,7 +115,7 @@ func (a *App) renderMobileSettingsTab(c *mygoui.Context, snap ViewSnapshot, p *z
 				// 4. Data & Storage
 				mygoui.Column(c).FillWidth().Gap(8).Children(func() {
 					a.renderMobileSettingsSectionLabel(c, p, mt.DataSection)
-					a.renderMobileDataSettingsCard(c, p, mt)
+					a.renderMobileDataSettingsCard(c, snap, p, mt)
 				})
 
 				// 4b. Android-only In-App Software Update (strictly hidden on iOS)
@@ -147,16 +147,17 @@ func (a *App) renderMobileSettingsTab(c *mygoui.Context, snap ViewSnapshot, p *z
 			})
 	})
 
+	chName := ChannelDisplayName(snap.ActiveChannel(), snap.Locale)
 	mobile.ActionSheet(c, &a.mobile.clearSheetOpen, mobile.ActionSheetOptions{
-		Title:   t.ClearConfirmTitle,
-		Message: t.ClearConfirmBody,
+		Title:   fmt.Sprintf(t.ClearChannelConfirmTitleF, chName),
+		Message: fmt.Sprintf(t.ClearChannelConfirmBodyF, chName),
 		Cancel:  mt.Cancel,
 	}, mobile.Action{
-		Label:       mt.ConfirmClear,
+		Label:       fmt.Sprintf(mt.ConfirmClearChannelF, chName),
 		Destructive: true,
 		OnTap: func() {
 			a.dispatchAsync(func() {
-				_ = a.state.ClearAllMessages(context.Background())
+				_ = a.state.ClearActiveChannel(context.Background())
 			})
 		},
 	})
@@ -613,7 +614,11 @@ func (a *App) renderMobileNetworkSettingsCard(
 		})
 }
 
-func (a *App) renderMobileDataSettingsCard(c *mygoui.Context, p *zenPalette, mt mobileStrings) {
+func (a *App) renderMobileDataSettingsCard(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, mt mobileStrings) {
+	chName := ChannelDisplayName(snap.ActiveChannel(), snap.Locale)
+	clearTitle := fmt.Sprintf(mt.ClearChannelTitleF, chName)
+	clearSub := fmt.Sprintf(mt.ClearChannelSubF, chName)
+
 	mygoui.Column(c.Key("mobile-settings-storage")).
 		FillWidth().
 		Radius(22).
@@ -635,16 +640,16 @@ func (a *App) renderMobileDataSettingsCard(c *mygoui.Context, p *zenPalette, mt 
 				Background(rowBg).
 				AlignItems(mygoui.Center).
 				Cursor(mygoui.CursorPointer).
-				Label(mt.ClearHistory).
+				Label(clearTitle).
 				Children(func() {
 					a.renderMobileSettingsIconBadge(c, iconTrash, p.DangerSoft, p.Danger)
 					mygoui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						mygoui.Text(c, mt.ClearHistory).
+						mygoui.Text(c, clearTitle).
 							FontSize(14.5).
 							FontWeight(550).
 							TextColor(p.Danger).
 							SingleLine()
-						mygoui.Text(c, mt.ClearHistorySub).
+						mygoui.Text(c, clearSub).
 							FontSize(12).
 							TextColor(p.InkMuted).
 							SingleLine()

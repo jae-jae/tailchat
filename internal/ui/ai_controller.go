@@ -20,7 +20,8 @@ type AIController interface {
 
 // RunOptions configures optional desktop/mobile integrations passed to RunWithOptions.
 type RunOptions struct {
-	OnReady    func()
-	AI         AIController
-	OnShutdown func()
+	OnReady                func()
+	AI                     AIController
+	OnShutdown             func()
+	OnActiveChannelChanged func(channelID string)
 }
