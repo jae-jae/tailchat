@@ -10,10 +10,12 @@ import (
 	"runtime"
 	"sync"
 
+	"tailchat/internal/aiapi"
 	"tailchat/internal/store"
 	"tailchat/internal/syncproto"
 	"tailchat/internal/transport"
 	"tailchat/internal/ui"
+	"tailchat/internal/updater"
 	"tailchat/plugins/mobilebridge"
 )
 
@@ -57,6 +59,11 @@ func setupPersistentLog(dataDir string) func() {
 
 func main() {
 	defaultDataDir := defaultAppDataDir()
+	if runtime.GOOS != "ios" && runtime.GOOS != "android" {
+		if code, handled := maybeRunCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, defaultDataDir); handled {
+			os.Exit(code)
+		}
+	}
 	defaultHost := detectDefaultDeviceName()
 
 	dataDir := flag.String("data-dir", defaultDataDir, "Directory for SQLite database, CAS chunks, and downloaded files")
@@ -108,6 +115,22 @@ func main() {
 		log.Fatalf("tailchat: start sync service: %v", err)
 	}
 
+	var aiMgr *aiapi.Manager
+	if runtime.GOOS != "ios" && runtime.GOOS != "android" {
+		aiMgr = aiapi.NewManager(svc, aiapi.Options{
+			DataDir: *dataDir,
+			Version: updater.FallbackVersion,
+		})
+		if err := aiMgr.Start(ctx); err != nil {
+			log.Printf("tailchat: local AI integration startup warning: %v", err)
+		}
+		defer func() {
+			if err := aiMgr.Close(); err != nil {
+				log.Printf("tailchat: local AI integration close warning: %v", err)
+			}
+		}()
+	}
+
 	var (
 		bridgeMu sync.Mutex
 		bridge   *mobilebridge.Controller
@@ -121,13 +144,26 @@ func main() {
 		}
 	}()
 
+	var aiCtrl ui.AIController
+	if aiMgr != nil {
+		aiCtrl = aiMgr
+	}
+
 	// Attach mobilebridge inside WhenReady (onReady) because mygo.NativePlugin.Call
 	// requires App.Run / App.WhenReady to have started on iOS & Android.
-	if err := ui.Run(svc, func() {
-		b := mobilebridge.Attach(ctx, svc)
-		bridgeMu.Lock()
-		bridge = b
-		bridgeMu.Unlock()
+	if err := ui.RunWithOptions(svc, ui.RunOptions{
+		AI: aiCtrl,
+		OnReady: func() {
+			b := mobilebridge.Attach(ctx, svc)
+			bridgeMu.Lock()
+			bridge = b
+			bridgeMu.Unlock()
+		},
+		OnShutdown: func() {
+			if aiMgr != nil {
+				_ = aiMgr.Close()
+			}
+		},
 	}); err != nil {
 		log.Fatalf("tailchat: ui exited with error: %v", err)
 	}

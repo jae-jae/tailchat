@@ -19,8 +19,16 @@ const defaultGlobalHotkey = "CmdOrCtrl+Shift+T"
 // Run boots the native MyGo desktop/mobile GUI backed by api.
 // onReady, if non-nil, is invoked once the application and main window are initialized.
 func Run(api model.AppAPI, onReady func()) error {
+	return RunWithOptions(api, RunOptions{OnReady: onReady})
+}
+
+// RunWithOptions boots the native MyGo desktop/mobile GUI with optional desktop integrations.
+func RunWithOptions(api model.AppAPI, opts RunOptions) error {
 	rootCtx, cancelRoot := context.WithCancel(context.Background())
 	state := NewState(api)
+	if isDesktopPlatform() && opts.AI != nil {
+		state.SetAIController(opts.AI)
+	}
 	app := NewApp(state)
 
 	var (
@@ -76,6 +84,9 @@ func Run(api model.AppAPI, onReady func()) error {
 		}
 		app.Close()
 		state.Stop()
+		if opts.OnShutdown != nil {
+			opts.OnShutdown()
+		}
 		cancelRoot()
 
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -351,8 +362,8 @@ func Run(api model.AppAPI, onReady func()) error {
 			}()
 		}
 
-		if onReady != nil {
-			onReady()
+		if opts.OnReady != nil {
+			opts.OnReady()
 		}
 	})
 

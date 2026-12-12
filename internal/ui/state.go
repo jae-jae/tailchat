@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"tailchat/internal/aiapi"
 	"tailchat/internal/model"
 	"tailchat/internal/updater"
 	"tailchat/plugins/mobilebridge"
@@ -27,6 +28,9 @@ type ViewSnapshot struct {
 	Peers            map[string]model.PeerConnStatus
 	Transfers        map[string]model.TransferTask
 	Update           updater.Status
+	AIStatus         aiapi.Status
+	AIAvailable      bool
+	AICLIPath        string
 	ToastText        string
 	ToastIsErr       bool
 	ToastExpiresAt   time.Time
@@ -55,6 +59,8 @@ type State struct {
 	peers            map[string]model.PeerConnStatus
 	transfers        map[string]model.TransferTask
 	updater          *updater.Manager
+	aiCtrl           AIController
+	aiStatus         aiapi.Status
 	toastText        string
 	toastIsErr       bool
 	toastExpiresAt   time.Time
@@ -107,6 +113,28 @@ func (s *State) SetOnConfigChanged(fn func(model.AppConfig)) {
 	s.mu.Lock()
 	s.onConfigChanged = fn
 	s.mu.Unlock()
+}
+
+// SetAIController attaches the desktop-only AI integration controller to state.
+func (s *State) SetAIController(ctrl AIController) {
+	s.mu.Lock()
+	s.aiCtrl = ctrl
+	if ctrl != nil {
+		s.aiStatus = ctrl.Status()
+	} else {
+		s.aiStatus = aiapi.Status{}
+	}
+	s.mu.Unlock()
+
+	if ctrl != nil {
+		ctrl.SetOnChange(func(st aiapi.Status) {
+			s.mu.Lock()
+			s.aiStatus = st
+			s.mu.Unlock()
+			s.notifyInvalidate()
+		})
+	}
+	s.notifyInvalidate()
 }
 
 func (s *State) notifyConfigChanged(cfg model.AppConfig) {
