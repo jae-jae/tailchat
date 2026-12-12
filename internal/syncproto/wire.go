@@ -22,6 +22,7 @@ type FrameType string
 const (
 	FrameHello          FrameType = "hello"
 	FrameMemberEvents   FrameType = "member_events"
+	FrameChannelEvents  FrameType = "channel_events"
 	FrameMsgSyncRequest FrameType = "msg_sync_request"
 	FrameMsgBatch       FrameType = "msg_batch"
 	FrameBlobHave       FrameType = "blob_have"
@@ -32,6 +33,7 @@ type ControlFrame struct {
 	Type           FrameType              `json:"type"`
 	Hello          *HelloPayload          `json:"hello,omitempty"`
 	MemberEvents   *MemberEventsPayload   `json:"member_events,omitempty"`
+	ChannelEvents  *ChannelEventsPayload  `json:"channel_events,omitempty"`
 	MsgSyncRequest *MsgSyncRequestPayload `json:"msg_sync_request,omitempty"`
 	MsgBatch       *MsgBatchPayload       `json:"msg_batch,omitempty"`
 	BlobHave       *BlobHavePayload       `json:"blob_have,omitempty"`
@@ -39,15 +41,17 @@ type ControlFrame struct {
 
 // HelloPayload initiates or completes anti-entropy handshake on peer connection.
 type HelloPayload struct {
-	DeviceID       string            `json:"device_id"`
-	DeviceName     string            `json:"device_name"`
-	Platform       string            `json:"platform"`
-	GroupID        string            `json:"group_id"`
-	Route          model.RouteRecord `json:"route"`
-	VectorClock    model.VectorClock `json:"vector_clock"`
-	MemberEventIDs []string          `json:"member_event_ids,omitempty"`
-	DirectAddrs    []string          `json:"direct_addrs,omitempty"`
-	IsReply        bool              `json:"is_reply,omitempty"`
+	DeviceID        string                   `json:"device_id"`
+	DeviceName      string                   `json:"device_name"`
+	Platform        string                   `json:"platform"`
+	GroupID         string                   `json:"group_id"`
+	Route           model.RouteRecord        `json:"route"`
+	VectorClock     model.VectorClock        `json:"vector_clock"`
+	ChannelClocks   model.ChannelVectorClock `json:"channel_clocks,omitempty"`
+	MemberEventIDs  []string                 `json:"member_event_ids,omitempty"`
+	ChannelEventIDs []string                 `json:"channel_event_ids,omitempty"`
+	DirectAddrs     []string                 `json:"direct_addrs,omitempty"`
+	IsReply         bool                     `json:"is_reply,omitempty"`
 }
 
 // MemberEventsPayload carries a batch of group-signed membership/route events.
@@ -55,8 +59,14 @@ type MemberEventsPayload struct {
 	Events []model.MemberEvent `json:"events"`
 }
 
+// ChannelEventsPayload carries a batch of group-signed channel lifecycle/membership events.
+type ChannelEventsPayload struct {
+	Events []model.ChannelEvent `json:"events"`
+}
+
 // MsgSyncRequestPayload requests all messages newer than VectorClock.
 type MsgSyncRequestPayload struct {
+	ChannelID   string            `json:"channel_id,omitempty"`
 	VectorClock model.VectorClock `json:"vector_clock"`
 }
 
@@ -98,13 +108,14 @@ type PairRequest struct {
 
 // PairResponse is returned by the pairing host upon verifying PairRequest.
 type PairResponse struct {
-	OK              bool                `json:"ok"`
-	Error           string              `json:"error,omitempty"`
-	GroupID         string              `json:"group_id,omitempty"`
-	GroupPublicKey  []byte              `json:"group_public_key,omitempty"`
-	GroupPrivateKey []byte              `json:"group_private_key,omitempty"`
-	Devices         []model.Device      `json:"devices,omitempty"`
-	MemberEvents    []model.MemberEvent `json:"member_events,omitempty"`
+	OK              bool                 `json:"ok"`
+	Error           string               `json:"error,omitempty"`
+	GroupID         string               `json:"group_id,omitempty"`
+	GroupPublicKey  []byte               `json:"group_public_key,omitempty"`
+	GroupPrivateKey []byte               `json:"group_private_key,omitempty"`
+	Devices         []model.Device       `json:"devices,omitempty"`
+	MemberEvents    []model.MemberEvent  `json:"member_events,omitempty"`
+	ChannelEvents   []model.ChannelEvent `json:"channel_events,omitempty"`
 }
 
 // WriteFrame encodes v as a 4-byte big-endian length-prefixed JSON frame.

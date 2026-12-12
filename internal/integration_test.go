@@ -404,3 +404,184 @@ func TestFullStackDesktopAIIntegrationSyncsToPairedPhone(t *testing.T) {
 		return sawCLI && sawStdio && sawHTTP && sawFile
 	})
 }
+
+func TestFullStackChannelIsolationLateJoinAndTargetedPairing(t *testing.T) {
+	ctx := context.Background()
+	net := transport.NewMemNetwork()
+	tmp := t.TempDir()
+
+	nodeA := startNode(t, net, "MacBook", "macos", filepath.Join(tmp, "nodeA"), model.DefaultAutoDownloadDesktopBytes)
+	defer nodeA.stop(t)
+	nodeB := startNode(t, net, "HomeNAS", "headless", filepath.Join(tmp, "nodeB"), 100*1024*1024)
+	defer nodeB.stop(t)
+	nodeC := startNode(t, net, "iPhone", "ios", filepath.Join(tmp, "nodeC"), 10*1024*1024)
+	defer nodeC.stop(t)
+
+	// Form 3-node mesh: B pairs to A, C pairs to B.
+	codeAB, _, err := nodeA.svc.CreatePairingCode(ctx, 120)
+	if err != nil {
+		t.Fatalf("A.CreatePairingCode: %v", err)
+	}
+	if err := nodeB.svc.JoinWithPairingCode(ctx, codeAB); err != nil {
+		t.Fatalf("B.JoinWithPairingCode: %v", err)
+	}
+	waitUntil(t, 5*time.Second, "A and B paired", func() bool {
+		devs, _ := nodeA.svc.ListDevices(false)
+		return len(devs) == 2
+	})
+
+	codeBC, _, err := nodeB.svc.CreatePairingCode(ctx, 120)
+	if err != nil {
+		t.Fatalf("B.CreatePairingCode: %v", err)
+	}
+	if err := nodeC.svc.JoinWithPairingCode(ctx, codeBC); err != nil {
+		t.Fatalf("C.JoinWithPairingCode: %v", err)
+	}
+	for _, n := range []*testNode{nodeA, nodeB, nodeC} {
+		waitUntil(t, 5*time.Second, n.name+" sees all 3 devices", func() bool {
+			devs, _ := n.svc.ListDevices(false)
+			return len(devs) == 3
+		})
+	}
+
+	idA := nodeA.svc.Identity().DeviceID
+	idB := nodeB.svc.Identity().DeviceID
+	idC := nodeC.svc.Identity().DeviceID
+
+	// 1. Create channel "work" with A and B only.
+	workCh, err := nodeA.svc.CreateChannel(ctx, "Work", []string{idA, idB})
+	if err != nil {
+		t.Fatalf("A.CreateChannel(Work): %v", err)
+	}
+	waitUntil(t, 5*time.Second, "B and C learn Work channel", func() bool {
+		chB, _ := nodeB.svc.GetChannel(workCh.ChannelID)
+		chC, _ := nodeC.svc.GetChannel(workCh.ChannelID)
+		return chB != nil && chB.HasMember(idB) && chC != nil && !chC.HasMember(idC)
+	})
+
+	// 2. Send text + file in Work; B auto-downloads, C receives nothing in Work.
+	if _, err := nodeA.svc.SendTextInChannel(ctx, workCh.ChannelID, "work-only alpha"); err != nil {
+		t.Fatalf("A.SendTextInChannel(work): %v", err)
+	}
+	workFileBytes := []byte("work-channel-binary-payload-for-integration-test")
+	workFileMsg, err := nodeA.svc.SendBytesInChannel(ctx, workCh.ChannelID, "roadmap.txt", "text/plain", workFileBytes)
+	if err != nil {
+		t.Fatalf("A.SendBytesInChannel(work): %v", err)
+	}
+	waitUntil(t, 6*time.Second, "B receives work messages and downloads roadmap.txt", func() bool {
+		msgs, _ := nodeB.svc.ListChannelMessages(workCh.ChannelID, 20, "")
+		if len(msgs) != 2 {
+			return false
+		}
+		task, _ := nodeB.svc.GetTransfer(workFileMsg.BlobHash)
+		return task != nil && task.State == model.TransferDone
+	})
+
+	// Send newer messages in default from A so A's default AuthorSeq exceeds Work's AuthorSeq.
+	if _, err := nodeA.svc.SendText(ctx, "default-general-hello"); err != nil {
+		t.Fatalf("A.SendText(default): %v", err)
+	}
+	waitUntil(t, 5*time.Second, "C receives default message while Work remains isolated", func() bool {
+		defMsgs, _ := nodeC.svc.ListMessages(20, "")
+		workMsgs, _ := nodeC.svc.ListChannelMessages(workCh.ChannelID, 20, "")
+		return len(defMsgs) == 1 && len(workMsgs) == 0
+	})
+
+	// C cannot fetch chunks of work-only blob from A.
+	chunkStream, err := nodeC.tr.OpenStream(ctx, idA, model.StreamKindChunkData)
+	if err != nil {
+		t.Fatalf("C.OpenStream(ChunkData): %v", err)
+	}
+	if err := syncproto.WriteFrame(chunkStream, syncproto.ChunkRequest{
+		BlobHash: workFileMsg.BlobHash,
+		Index:    0,
+	}); err != nil {
+		t.Fatalf("WriteFrame(ChunkRequest): %v", err)
+	}
+	var chunkResp syncproto.ChunkResponse
+	if err := syncproto.ReadFrame(chunkStream, &chunkResp); err != nil {
+		t.Fatalf("ReadFrame(ChunkResponse): %v", err)
+	}
+	_ = chunkStream.Close()
+	if chunkResp.Error != "access denied: peer not in blob channel" {
+		t.Fatalf("expected chunk access denied error, got %q", chunkResp.Error)
+	}
+
+	// 3. Late-join C to Work -> C syncs full Work history & auto-downloads roadmap.txt.
+	if err := nodeA.svc.AddChannelMember(ctx, workCh.ChannelID, idC); err != nil {
+		t.Fatalf("A.AddChannelMember(Work, C): %v", err)
+	}
+	var cDownloadedPath string
+	waitUntil(t, 8*time.Second, "C late-joins Work and syncs full history + file", func() bool {
+		msgs, _ := nodeC.svc.ListChannelMessages(workCh.ChannelID, 20, "")
+		if len(msgs) != 2 {
+			return false
+		}
+		blob, _ := nodeC.st.GetFileBlob(workFileMsg.BlobHash)
+		if blob == nil || blob.LocalPath == "" {
+			return false
+		}
+		if _, err := os.Stat(blob.LocalPath); err != nil {
+			return false
+		}
+		cDownloadedPath = blob.LocalPath
+		return true
+	})
+
+	// 4. Remove C from Work -> C wipes Work DB messages & FTS while preserving downloaded file on disk.
+	if err := nodeA.svc.RemoveChannelMember(ctx, workCh.ChannelID, idC); err != nil {
+		t.Fatalf("A.RemoveChannelMember(Work, C): %v", err)
+	}
+	waitUntil(t, 5*time.Second, "C clears Work DB messages after removal", func() bool {
+		ch, _ := nodeC.svc.GetChannel(workCh.ChannelID)
+		if ch == nil || ch.HasMember(idC) {
+			return false
+		}
+		msgs, _ := nodeC.svc.ListChannelMessages(workCh.ChannelID, 20, "")
+		found, _ := nodeC.svc.SearchChannelMessages(workCh.ChannelID, "alpha", 10)
+		return len(msgs) == 0 && len(found) == 0
+	})
+	if diskBytes, err := os.ReadFile(cDownloadedPath); err != nil || !bytes.Equal(diskBytes, workFileBytes) {
+		t.Fatalf("C's downloaded file %q must be preserved on disk after channel removal: err=%v", cDownloadedPath, err)
+	}
+
+	// 5. Host A generates channel-targeted pairing code for Work -> Node D joins both default and Work.
+	codeWorkD, tokD, err := nodeA.svc.CreateChannelPairingCode(ctx, workCh.ChannelID, 120)
+	if err != nil {
+		t.Fatalf("A.CreateChannelPairingCode: %v", err)
+	}
+	if tokD.ChannelID != workCh.ChannelID {
+		t.Fatalf("PairingToken.ChannelID = %q, want %q", tokD.ChannelID, workCh.ChannelID)
+	}
+	nodeD := startNode(t, net, "iPad", "ios", filepath.Join(tmp, "nodeD"), 10*1024*1024)
+	defer nodeD.stop(t)
+	if err := nodeD.svc.JoinWithPairingCode(ctx, codeWorkD); err != nil {
+		t.Fatalf("D.JoinWithPairingCode: %v", err)
+	}
+	idD := nodeD.svc.Identity().DeviceID
+	waitUntil(t, 6*time.Second, "D joins default & Work and syncs both channels", func() bool {
+		defCh, _ := nodeD.svc.GetChannel(model.DefaultChannelID)
+		wCh, _ := nodeD.svc.GetChannel(workCh.ChannelID)
+		if defCh == nil || !defCh.HasMember(idD) || wCh == nil || !wCh.HasMember(idD) {
+			return false
+		}
+		defMsgs, _ := nodeD.svc.ListMessages(20, "")
+		wMsgs, _ := nodeD.svc.ListChannelMessages(workCh.ChannelID, 20, "")
+		return len(defMsgs) == 1 && len(wMsgs) == 2
+	})
+
+	// 6. Delete Work propagates cleanly, while DeleteChannel(default) is rejected.
+	if err := nodeA.svc.DeleteChannel(ctx, model.DefaultChannelID); err == nil {
+		t.Fatal("expected DeleteChannel(default) to be rejected")
+	}
+	if err := nodeA.svc.DeleteChannel(ctx, workCh.ChannelID); err != nil {
+		t.Fatalf("A.DeleteChannel(Work): %v", err)
+	}
+	for _, n := range []*testNode{nodeA, nodeB, nodeD} {
+		waitUntil(t, 5*time.Second, n.name+" removes deleted Work channel and cleans DB", func() bool {
+			ch, _ := n.svc.GetChannel(workCh.ChannelID)
+			msgs, _ := n.svc.ListChannelMessages(workCh.ChannelID, 20, "")
+			return (ch == nil || ch.Deleted) && len(msgs) == 0
+		})
+	}
+}

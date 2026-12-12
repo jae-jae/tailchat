@@ -27,26 +27,30 @@ import (
 // --- In-memory model.Store mock ---
 
 type memStore struct {
-	mu           sync.RWMutex
-	closed       bool
-	identity     *model.LocalIdentity
-	cfg          *model.AppConfig
-	devices      map[string]model.Device
-	memberEvents map[string]model.MemberEvent
-	messages     map[string]model.Message
-	authorSeq    map[string]uint64
-	blobs        map[string]model.FileBlob
-	transfers    map[string]model.TransferTask
+	mu            sync.RWMutex
+	closed        bool
+	identity      *model.LocalIdentity
+	cfg           *model.AppConfig
+	devices       map[string]model.Device
+	memberEvents  map[string]model.MemberEvent
+	channels      map[string]model.Channel
+	channelEvents map[string]model.ChannelEvent
+	messages      map[string]model.Message
+	authorSeq     map[string]uint64
+	blobs         map[string]model.FileBlob
+	transfers     map[string]model.TransferTask
 }
 
 func newMemStore() *memStore {
 	return &memStore{
-		devices:      make(map[string]model.Device),
-		memberEvents: make(map[string]model.MemberEvent),
-		messages:     make(map[string]model.Message),
-		authorSeq:    make(map[string]uint64),
-		blobs:        make(map[string]model.FileBlob),
-		transfers:    make(map[string]model.TransferTask),
+		devices:       make(map[string]model.Device),
+		memberEvents:  make(map[string]model.MemberEvent),
+		channels:      make(map[string]model.Channel),
+		channelEvents: make(map[string]model.ChannelEvent),
+		messages:      make(map[string]model.Message),
+		authorSeq:     make(map[string]uint64),
+		blobs:         make(map[string]model.FileBlob),
+		transfers:     make(map[string]model.TransferTask),
 	}
 }
 
@@ -180,6 +184,102 @@ func (m *memStore) ListMemberEvents() ([]model.MemberEvent, error) {
 	return out, nil
 }
 
+func normalizeSortedUnique(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func cloneChannelEvent(ev model.ChannelEvent) model.ChannelEvent {
+	cp := ev
+	cp.Members = append([]string(nil), ev.Members...)
+	cp.Signature = append([]byte(nil), ev.Signature...)
+	return cp
+}
+
+func (m *memStore) UpsertChannel(ch model.Channel) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ch.ChannelID = model.NormalizeChannelID(ch.ChannelID)
+	if ch.ChannelID == model.DefaultChannelID {
+		ch.IsDefault = true
+	}
+	ch.Members = normalizeSortedUnique(ch.Members)
+	m.channels[ch.ChannelID] = ch.Clone()
+	return nil
+}
+
+func (m *memStore) GetChannel(channelID string) (*model.Channel, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	chID := model.NormalizeChannelID(channelID)
+	ch, ok := m.channels[chID]
+	if !ok {
+		return nil, nil
+	}
+	cp := ch.Clone()
+	return &cp, nil
+}
+
+func (m *memStore) ListChannels(includeDeleted bool) ([]model.Channel, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.Channel, 0, len(m.channels))
+	for _, ch := range m.channels {
+		if !includeDeleted && ch.Deleted {
+			continue
+		}
+		out = append(out, ch.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsDefault != out[j].IsDefault {
+			return out[i].IsDefault
+		}
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].ChannelID < out[j].ChannelID
+	})
+	return out, nil
+}
+
+func (m *memStore) SaveChannelEvent(ev model.ChannelEvent) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.channelEvents[ev.EventID]; exists {
+		return false, nil
+	}
+	m.channelEvents[ev.EventID] = cloneChannelEvent(ev)
+	return true, nil
+}
+
+func (m *memStore) ListChannelEvents() ([]model.ChannelEvent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.ChannelEvent, 0, len(m.channelEvents))
+	for _, ev := range m.channelEvents {
+		out = append(out, cloneChannelEvent(ev))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].EventID < out[j].EventID
+	})
+	return out, nil
+}
+
 func (m *memStore) NextAuthorSeq(authorDeviceID string) (uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -197,6 +297,7 @@ func cloneBlob(b model.FileBlob) model.FileBlob {
 
 func (m *memStore) hydrateMsgLocked(msg model.Message) model.Message {
 	cp := msg
+	cp.ChannelID = model.NormalizeChannelID(cp.ChannelID)
 	if cp.Kind == model.MessageKindFile && cp.BlobHash != "" {
 		if b, ok := m.blobs[cp.BlobHash]; ok {
 			bc := cloneBlob(b)
@@ -216,6 +317,7 @@ func (m *memStore) SaveMessage(msg model.Message) (bool, error) {
 		return false, nil
 	}
 	cp := msg
+	cp.ChannelID = model.NormalizeChannelID(cp.ChannelID)
 	if msg.File != nil {
 		bc := cloneBlob(*msg.File)
 		cp.File = &bc
@@ -238,11 +340,15 @@ func (m *memStore) GetMessage(msgID string) (*model.Message, error) {
 	return &cp, nil
 }
 
-func (m *memStore) ListMessages(limit int, beforeMsgID string) ([]model.Message, error) {
+func (m *memStore) ListMessages(channelID string, limit int, beforeMsgID string) ([]model.Message, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	chID := model.NormalizeChannelID(channelID)
 	all := make([]model.Message, 0, len(m.messages))
 	for _, msg := range m.messages {
+		if model.NormalizeChannelID(msg.ChannelID) != chID {
+			continue
+		}
 		all = append(all, m.hydrateMsgLocked(msg))
 	}
 	sort.Slice(all, func(i, j int) bool {
@@ -266,14 +372,34 @@ func (m *memStore) ListMessages(limit int, beforeMsgID string) ([]model.Message,
 	return all, nil
 }
 
-func (m *memStore) SearchMessages(query string, limit int) ([]model.Message, error) {
+func (m *memStore) tombstonedIDsLocked() map[string]struct{} {
+	tombstoned := make(map[string]struct{})
+	for _, msg := range m.messages {
+		if msg.Kind == model.MessageKindTombstone && msg.TargetMsgID != "" {
+			tombstoned[msg.TargetMsgID] = struct{}{}
+		}
+	}
+	return tombstoned
+}
+
+func (m *memStore) SearchMessages(channelID string, query string, limit int) ([]model.Message, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	chID := model.NormalizeChannelID(channelID)
 	q := strings.ToLower(query)
+	tombstoned := m.tombstonedIDsLocked()
 	var out []model.Message
 	for _, msg := range m.messages {
-		if strings.Contains(strings.ToLower(msg.TextBody), q) {
-			out = append(out, m.hydrateMsgLocked(msg))
+		if model.NormalizeChannelID(msg.ChannelID) != chID || msg.Kind == model.MessageKindTombstone {
+			continue
+		}
+		if _, del := tombstoned[msg.MsgID]; del {
+			continue
+		}
+		hydrated := m.hydrateMsgLocked(msg)
+		fileMatch := hydrated.File != nil && strings.Contains(strings.ToLower(hydrated.File.FileName), q)
+		if strings.Contains(strings.ToLower(msg.TextBody), q) || fileMatch {
+			out = append(out, hydrated)
 		}
 	}
 	if limit > 0 && len(out) > limit {
@@ -282,11 +408,15 @@ func (m *memStore) SearchMessages(query string, limit int) ([]model.Message, err
 	return out, nil
 }
 
-func (m *memStore) MessagesAfterClock(vc model.VectorClock, limit int) ([]model.Message, error) {
+func (m *memStore) MessagesAfterClock(channelID string, vc model.VectorClock, limit int) ([]model.Message, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	chID := model.NormalizeChannelID(channelID)
 	var out []model.Message
 	for _, msg := range m.messages {
+		if model.NormalizeChannelID(msg.ChannelID) != chID {
+			continue
+		}
 		if msg.AuthorSeq > vc[msg.AuthorDeviceID] {
 			out = append(out, m.hydrateMsgLocked(msg))
 		}
@@ -303,16 +433,68 @@ func (m *memStore) MessagesAfterClock(vc model.VectorClock, limit int) ([]model.
 	return out, nil
 }
 
-func (m *memStore) VectorClock() (model.VectorClock, error) {
+func (m *memStore) VectorClock(channelID string) (model.VectorClock, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	chID := model.NormalizeChannelID(channelID)
 	vc := make(model.VectorClock)
 	for _, msg := range m.messages {
+		if model.NormalizeChannelID(msg.ChannelID) != chID {
+			continue
+		}
 		if msg.AuthorSeq > vc[msg.AuthorDeviceID] {
 			vc[msg.AuthorDeviceID] = msg.AuthorSeq
 		}
 	}
 	return vc, nil
+}
+
+func (m *memStore) ChannelVectorClocks() (model.ChannelVectorClock, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	cvc := make(model.ChannelVectorClock)
+	for _, msg := range m.messages {
+		chID := model.NormalizeChannelID(msg.ChannelID)
+		if cvc[chID] == nil {
+			cvc[chID] = make(model.VectorClock)
+		}
+		if msg.AuthorSeq > cvc[chID][msg.AuthorDeviceID] {
+			cvc[chID][msg.AuthorDeviceID] = msg.AuthorSeq
+		}
+	}
+	return cvc, nil
+}
+
+func (m *memStore) DeleteMessagesByChannel(channelID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	chID := model.NormalizeChannelID(channelID)
+	for id, msg := range m.messages {
+		if model.NormalizeChannelID(msg.ChannelID) == chID {
+			delete(m.messages, id)
+		}
+	}
+	return nil
+}
+
+func (m *memStore) BlobChannelIDs(blobHash string) ([]string, error) {
+	if blobHash == "" {
+		return nil, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	tombstoned := m.tombstonedIDsLocked()
+	var chIDs []string
+	for _, msg := range m.messages {
+		if msg.Kind == model.MessageKindTombstone || msg.BlobHash != blobHash {
+			continue
+		}
+		if _, del := tombstoned[msg.MsgID]; del {
+			continue
+		}
+		chIDs = append(chIDs, model.NormalizeChannelID(msg.ChannelID))
+	}
+	return normalizeSortedUnique(chIDs), nil
 }
 
 func (m *memStore) UpsertFileBlob(blob model.FileBlob) error {
@@ -1986,10 +2168,10 @@ type zombieTimeoutStream struct {
 	tr *memTransport
 }
 
-func (z *zombieTimeoutStream) Write(p []byte) (int, error)          { return len(p), nil }
-func (z *zombieTimeoutStream) Read(_ []byte) (int, error)           { return 0, testTimeoutErr{} }
-func (z *zombieTimeoutStream) Close() error                         { return nil }
-func (z *zombieTimeoutStream) SetReadDeadline(_ time.Time) error    { return nil }
+func (z *zombieTimeoutStream) Write(p []byte) (int, error)       { return len(p), nil }
+func (z *zombieTimeoutStream) Read(_ []byte) (int, error)        { return 0, testTimeoutErr{} }
+func (z *zombieTimeoutStream) Close() error                      { return nil }
+func (z *zombieTimeoutStream) SetReadDeadline(_ time.Time) error { return nil }
 func (z *zombieTimeoutStream) ResetSession() {
 	if z.tr.zombieSession.Swap(false) {
 		z.tr.sessionResets.Add(1)
@@ -2667,5 +2849,481 @@ func TestServiceUpdateConfigAIFields(t *testing.T) {
 	got := node.svc.Config()
 	if !got.AIEnabled || got.AIPort != 24680 || got.AIToken != "tc_abcdef123456" {
 		t.Fatalf("Config() after update = %+v", got)
+	}
+}
+
+func TestChannelIsolationAndChunkAuthorization(t *testing.T) {
+	ctx := context.Background()
+	net := newMemNetwork()
+
+	a := newRealStoreTestNode(t, net, "NodeA", 10*1024*1024)
+	b := newRealStoreTestNode(t, net, "NodeB", 10*1024*1024)
+	c := newRealStoreTestNode(t, net, "NodeC", 10*1024*1024)
+
+	codeAB, _, err := a.svc.CreatePairingCode(ctx, 60)
+	if err != nil {
+		t.Fatalf("A.CreatePairingCode: %v", err)
+	}
+	if err := b.svc.JoinWithPairingCode(ctx, codeAB); err != nil {
+		t.Fatalf("B.JoinWithPairingCode: %v", err)
+	}
+	codeBC, _, err := b.svc.CreatePairingCode(ctx, 60)
+	if err != nil {
+		t.Fatalf("B.CreatePairingCode: %v", err)
+	}
+	if err := c.svc.JoinWithPairingCode(ctx, codeBC); err != nil {
+		t.Fatalf("C.JoinWithPairingCode: %v", err)
+	}
+	waitUntil(t, 4*time.Second, "3-node full mesh", func() bool {
+		return isPeerConnected(a.svc, c.svc.Identity().DeviceID) &&
+			isPeerConnected(c.svc, a.svc.Identity().DeviceID)
+	})
+
+	idA := a.svc.Identity().DeviceID
+	idB := b.svc.Identity().DeviceID
+	idC := c.svc.Identity().DeviceID
+
+	// Create custom channel "work" containing only A and B (C is only in "default").
+	workCh, err := a.svc.CreateChannel(ctx, "Work", []string{idA, idB})
+	if err != nil {
+		t.Fatalf("CreateChannel(Work): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "B and C learn channel metadata", func() bool {
+		chB, _ := b.svc.GetChannel(workCh.ChannelID)
+		chC, _ := c.svc.GetChannel(workCh.ChannelID)
+		return chB != nil && chB.HasMember(idB) && chC != nil && !chC.HasMember(idC)
+	})
+
+	// Send text + file in "work" from A, and text in "default" from A.
+	workText, err := a.svc.SendTextInChannel(ctx, workCh.ChannelID, "top secret work message")
+	if err != nil {
+		t.Fatalf("SendTextInChannel(work): %v", err)
+	}
+	secretPayload := []byte("confidential-work-file-bytes")
+	workFile, err := a.svc.SendBytesInChannel(ctx, workCh.ChannelID, "secret.txt", "text/plain", secretPayload)
+	if err != nil {
+		t.Fatalf("SendBytesInChannel(work): %v", err)
+	}
+	defText, err := a.svc.SendText(ctx, "public default message")
+	if err != nil {
+		t.Fatalf("SendText(default): %v", err)
+	}
+
+	// B must receive both work messages and auto-download secret.txt.
+	waitUntil(t, 4*time.Second, "B receives work text and file", func() bool {
+		msgs, _ := b.svc.ListChannelMessages(workCh.ChannelID, 20, "")
+		if len(msgs) != 2 {
+			return false
+		}
+		task, _ := b.svc.GetTransfer(workFile.BlobHash)
+		return task != nil && task.State == model.TransferDone
+	})
+
+	// C must receive default message, and must NEVER receive work messages or work blob via live push or anti-entropy.
+	waitUntil(t, 3*time.Second, "C receives default message", func() bool {
+		msgs, _ := c.svc.ListMessages(20, "")
+		return len(msgs) == 1 && msgs[0].MsgID == defText.MsgID
+	})
+
+	// Force C offline and back online to trigger full anti-entropy sync with A and B.
+	c.tr.SetOffline(true)
+	waitUntil(t, 2*time.Second, "C offline", func() bool {
+		return !isPeerConnected(a.svc, idC)
+	})
+	c.tr.SetOffline(false)
+	waitUntil(t, 3*time.Second, "C back online", func() bool {
+		return isPeerConnected(a.svc, idC) && isPeerConnected(b.svc, idC)
+	})
+	time.Sleep(250 * time.Millisecond)
+
+	if msgsCWork, err := c.svc.ListChannelMessages(workCh.ChannelID, 20, ""); err != nil || len(msgsCWork) != 0 {
+		t.Fatalf("C must have 0 messages in work channel, got %d (err=%v)", len(msgsCWork), err)
+	}
+	if gotMsg, _ := c.store.GetMessage(workText.MsgID); gotMsg != nil {
+		t.Fatalf("C unexpectedly persisted work text message")
+	}
+	if gotBlob, _ := c.store.GetFileBlob(workFile.BlobHash); gotBlob != nil {
+		t.Fatalf("C unexpectedly persisted work file blob metadata")
+	}
+
+	// Even if C directly opens StreamKindChunkData to A requesting the work-only blob, A must deny access.
+	chunkStream, err := c.tr.OpenStream(ctx, idA, model.StreamKindChunkData)
+	if err != nil {
+		t.Fatalf("C.OpenStream(ChunkData): %v", err)
+	}
+	defer chunkStream.Close()
+	if err := syncproto.WriteFrame(chunkStream, syncproto.ChunkRequest{
+		BlobHash: workFile.BlobHash,
+		Index:    0,
+	}); err != nil {
+		t.Fatalf("WriteFrame(ChunkRequest): %v", err)
+	}
+	var chunkResp syncproto.ChunkResponse
+	if err := syncproto.ReadFrame(chunkStream, &chunkResp); err != nil {
+		t.Fatalf("ReadFrame(ChunkResponse): %v", err)
+	}
+	if chunkResp.Error != "access denied: peer not in blob channel" || len(chunkResp.Data) > 0 {
+		t.Fatalf("expected chunk access denied error with empty data, got err=%q len=%d", chunkResp.Error, len(chunkResp.Data))
+	}
+
+	// Even if C pushes a spoofed FrameMsgBatch for work channel to A, A must drop it.
+	ctrlStream, err := c.tr.OpenStream(ctx, idA, model.StreamKindControl)
+	if err != nil {
+		t.Fatalf("C.OpenStream(Control): %v", err)
+	}
+	spoofID := model.NewULID()
+	if err := syncproto.WriteFrame(ctrlStream, syncproto.ControlFrame{
+		Type: syncproto.FrameMsgBatch,
+		MsgBatch: &syncproto.MsgBatchPayload{
+			Messages: []model.Message{{
+				MsgID:          spoofID,
+				ChannelID:      workCh.ChannelID,
+				AuthorDeviceID: idC,
+				AuthorName:     "NodeC",
+				AuthorSeq:      99,
+				Kind:           model.MessageKindText,
+				TextBody:       "spoofed into work",
+				CreatedAt:      time.Now().UnixMilli(),
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("WriteFrame(spoofed MsgBatch): %v", err)
+	}
+	_ = ctrlStream.Close()
+	time.Sleep(150 * time.Millisecond)
+	if gotSpoof, _ := a.store.GetMessage(spoofID); gotSpoof != nil {
+		t.Fatalf("A unexpectedly accepted message from non-member C in work channel")
+	}
+
+	// DeleteMessage in work channel tags tombstone with work and does not leak to C.
+	if err := a.svc.DeleteMessage(ctx, workText.MsgID); err != nil {
+		t.Fatalf("A.DeleteMessage(workText): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "B observes deleted workText", func() bool {
+		msgs, _ := b.svc.ListChannelMessages(workCh.ChannelID, 20, "")
+		return len(msgs) == 1 && msgs[0].MsgID == workFile.MsgID
+	})
+	if gotC, _ := c.store.GetMessage(workText.MsgID); gotC != nil {
+		t.Fatalf("C unexpectedly received work channel message")
+	}
+}
+
+func TestLateJoinFullHistorySyncWithHigherDefaultAuthorSeq(t *testing.T) {
+	ctx := context.Background()
+	net := newMemNetwork()
+
+	a := newRealStoreTestNode(t, net, "NodeA", 0)
+	b := newRealStoreTestNode(t, net, "NodeB", 0)
+	c := newRealStoreTestNode(t, net, "NodeC", 0)
+
+	codeAB, _, err := a.svc.CreatePairingCode(ctx, 60)
+	if err != nil {
+		t.Fatalf("A.CreatePairingCode: %v", err)
+	}
+	if err := b.svc.JoinWithPairingCode(ctx, codeAB); err != nil {
+		t.Fatalf("B.JoinWithPairingCode: %v", err)
+	}
+	codeAC, _, err := a.svc.CreatePairingCode(ctx, 60)
+	if err != nil {
+		t.Fatalf("A.CreatePairingCode(C): %v", err)
+	}
+	if err := c.svc.JoinWithPairingCode(ctx, codeAC); err != nil {
+		t.Fatalf("C.JoinWithPairingCode: %v", err)
+	}
+	waitUntil(t, 4*time.Second, "3-node full mesh", func() bool {
+		return isPeerConnected(a.svc, b.svc.Identity().DeviceID) &&
+			isPeerConnected(a.svc, c.svc.Identity().DeviceID) &&
+			isPeerConnected(c.svc, a.svc.Identity().DeviceID)
+	})
+
+	idA := a.svc.Identity().DeviceID
+	idB := b.svc.Identity().DeviceID
+	idC := c.svc.Identity().DeviceID
+
+	workCh, err := a.svc.CreateChannel(ctx, "LateJoinWork", []string{idA, idB})
+	if err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "C sees LateJoinWork channel", func() bool {
+		ch, _ := c.svc.GetChannel(workCh.ChannelID)
+		return ch != nil
+	})
+
+	// A sends earlier messages in work (AuthorSeq 1, 2).
+	w1, err := a.svc.SendTextInChannel(ctx, workCh.ChannelID, "work history 1")
+	if err != nil {
+		t.Fatalf("SendTextInChannel(w1): %v", err)
+	}
+	w2, err := a.svc.SendTextInChannel(ctx, workCh.ChannelID, "work history 2")
+	if err != nil {
+		t.Fatalf("SendTextInChannel(w2): %v", err)
+	}
+
+	// A then sends newer messages in default with higher AuthorSeq (3, 4, 5), and C receives them.
+	for i := 0; i < 3; i++ {
+		if _, err := a.svc.SendText(ctx, fmt.Sprintf("default newer %d", i+1)); err != nil {
+			t.Fatalf("SendText(default %d): %v", i+1, err)
+		}
+	}
+	waitUntil(t, 3*time.Second, "C receives all 3 newer default messages", func() bool {
+		msgs, _ := c.svc.ListMessages(20, "")
+		return len(msgs) == 3
+	})
+
+	// Now add C to LateJoinWork: per-channel clocks ensure C pulls w1 and w2 despite C having A:5 in default!
+	if err := a.svc.AddChannelMember(ctx, workCh.ChannelID, idC); err != nil {
+		t.Fatalf("AddChannelMember(C): %v", err)
+	}
+	waitUntil(t, 4*time.Second, "C receives full prior history of LateJoinWork", func() bool {
+		msgs, _ := c.svc.ListChannelMessages(workCh.ChannelID, 20, "")
+		if len(msgs) != 2 {
+			return false
+		}
+		return msgs[0].MsgID == w1.MsgID && msgs[1].MsgID == w2.MsgID
+	})
+}
+
+func TestChannelRemovalDeletionGuardsAndFilePreservation(t *testing.T) {
+	ctx := context.Background()
+	net := newMemNetwork()
+
+	a := newRealStoreTestNode(t, net, "NodeA", 10*1024*1024)
+	b := newRealStoreTestNode(t, net, "NodeB", 10*1024*1024)
+
+	codeAB, _, err := a.svc.CreatePairingCode(ctx, 60)
+	if err != nil {
+		t.Fatalf("A.CreatePairingCode: %v", err)
+	}
+	if err := b.svc.JoinWithPairingCode(ctx, codeAB); err != nil {
+		t.Fatalf("B.JoinWithPairingCode: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "A and B connected", func() bool {
+		return isPeerConnected(a.svc, b.svc.Identity().DeviceID) &&
+			isPeerConnected(b.svc, a.svc.Identity().DeviceID)
+	})
+
+	idA := a.svc.Identity().DeviceID
+	idB := b.svc.Identity().DeviceID
+
+	// Guard: deleting default channel or creating empty-name channel must fail.
+	if err := a.svc.DeleteChannel(ctx, model.DefaultChannelID); err == nil {
+		t.Fatal("expected DeleteChannel(default) to fail")
+	}
+	if _, err := a.svc.CreateChannel(ctx, "   ", []string{idA}); err == nil {
+		t.Fatal("expected CreateChannel with blank name to fail")
+	}
+
+	// Default channel can be renamed and propagates.
+	if err := a.svc.RenameChannel(ctx, model.DefaultChannelID, "Lobby"); err != nil {
+		t.Fatalf("RenameChannel(default): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "B sees renamed default channel", func() bool {
+		ch, _ := b.svc.GetChannel(model.DefaultChannelID)
+		return ch != nil && ch.Name == "Lobby"
+	})
+
+	// Create custom channel and send text + file (B auto-downloads to DownloadDir).
+	proj, err := a.svc.CreateChannel(ctx, "Project", []string{idA, idB})
+	if err != nil {
+		t.Fatalf("CreateChannel(Project): %v", err)
+	}
+	if _, err := a.svc.SendTextInChannel(ctx, proj.ChannelID, "searchable-project-note"); err != nil {
+		t.Fatalf("SendTextInChannel: %v", err)
+	}
+	fileData := []byte("important-downloaded-artifact-must-stay-on-disk")
+	fileMsg, err := a.svc.SendBytesInChannel(ctx, proj.ChannelID, "spec.md", "text/markdown", fileData)
+	if err != nil {
+		t.Fatalf("SendBytesInChannel: %v", err)
+	}
+
+	var bDownloadedPath string
+	waitUntil(t, 4*time.Second, "B syncs Project messages and downloads spec.md", func() bool {
+		msgs, _ := b.svc.ListChannelMessages(proj.ChannelID, 20, "")
+		if len(msgs) != 2 {
+			return false
+		}
+		blob, _ := b.store.GetFileBlob(fileMsg.BlobHash)
+		if blob == nil || blob.LocalPath == "" {
+			return false
+		}
+		if _, err := os.Stat(blob.LocalPath); err != nil {
+			return false
+		}
+		bDownloadedPath = blob.LocalPath
+		return true
+	})
+
+	// Remove B from Project -> B clears DB messages & FTS for Project, stops receiving new ones,
+	// while preserving the downloaded file in B's DownloadDir!
+	if err := a.svc.RemoveChannelMember(ctx, proj.ChannelID, idB); err != nil {
+		t.Fatalf("RemoveChannelMember(B): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "B clears Project DB messages and FTS after removal", func() bool {
+		ch, _ := b.svc.GetChannel(proj.ChannelID)
+		if ch == nil || ch.HasMember(idB) {
+			return false
+		}
+		msgs, _ := b.svc.ListChannelMessages(proj.ChannelID, 20, "")
+		found, _ := b.svc.SearchChannelMessages(proj.ChannelID, "searchable", 10)
+		return len(msgs) == 0 && len(found) == 0
+	})
+
+	// Guard: removing the last remaining member (A) must be rejected.
+	if err := a.svc.RemoveChannelMember(ctx, proj.ChannelID, idA); err == nil {
+		t.Fatal("expected removing last remaining member to fail")
+	}
+
+	// B must NOT receive new messages sent in Project after removal.
+	afterRemoveMsg, err := a.svc.SendTextInChannel(ctx, proj.ChannelID, "post-removal-secret")
+	if err != nil {
+		t.Fatalf("SendTextInChannel(after removal): %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if gotB, _ := b.store.GetMessage(afterRemoveMsg.MsgID); gotB != nil {
+		t.Fatalf("B unexpectedly received Project message after removal")
+	}
+
+	// B must NOT be able to send into Project while not a member.
+	if _, err := b.svc.SendTextInChannel(ctx, proj.ChannelID, "unauthorized send"); err == nil {
+		t.Fatal("expected SendTextInChannel by non-member B to fail")
+	}
+
+	// Downloaded file in B's DownloadDir must remain intact on disk.
+	gotDisk, err := os.ReadFile(bDownloadedPath)
+	if err != nil || !bytes.Equal(gotDisk, fileData) {
+		t.Fatalf("downloaded file %q should remain intact after channel removal: err=%v", bDownloadedPath, err)
+	}
+
+	// Delete Project channel -> propagates to B and cleans A's DB messages too.
+	if err := a.svc.DeleteChannel(ctx, proj.ChannelID); err != nil {
+		t.Fatalf("DeleteChannel(Project): %v", err)
+	}
+	if msgsA, _ := a.svc.ListChannelMessages(proj.ChannelID, 20, ""); len(msgsA) != 0 {
+		t.Fatalf("expected A's Project messages to be cleaned on delete, got %d", len(msgsA))
+	}
+	waitUntil(t, 3*time.Second, "B removes deleted Project from ListChannels", func() bool {
+		chs, _ := b.svc.ListChannels()
+		for _, ch := range chs {
+			if ch.ChannelID == proj.ChannelID {
+				return false
+			}
+		}
+		return true
+	})
+
+	// Removing and re-adding B in default channel works cleanly.
+	if err := a.svc.RemoveChannelMember(ctx, model.DefaultChannelID, idB); err != nil {
+		t.Fatalf("RemoveChannelMember(default, B): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "B removed from default", func() bool {
+		ch, _ := b.svc.GetChannel(model.DefaultChannelID)
+		return ch != nil && !ch.HasMember(idB)
+	})
+	if err := a.svc.AddChannelMember(ctx, model.DefaultChannelID, idB); err != nil {
+		t.Fatalf("AddChannelMember(default, B): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "B re-added to default", func() bool {
+		ch, _ := b.svc.GetChannel(model.DefaultChannelID)
+		return ch != nil && ch.HasMember(idB)
+	})
+}
+
+func TestChannelTargetedPairingAndLegacyV1Compatibility(t *testing.T) {
+	ctx := context.Background()
+	net := newMemNetwork()
+
+	a := newRealStoreTestNode(t, net, "NodeA", 0)
+	b := newRealStoreTestNode(t, net, "NodeB", 0)
+
+	codeAB, _, err := a.svc.CreatePairingCode(ctx, 60)
+	if err != nil {
+		t.Fatalf("A.CreatePairingCode: %v", err)
+	}
+	if err := b.svc.JoinWithPairingCode(ctx, codeAB); err != nil {
+		t.Fatalf("B.JoinWithPairingCode: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "A and B connected", func() bool {
+		return isPeerConnected(a.svc, b.svc.Identity().DeviceID)
+	})
+
+	idA := a.svc.Identity().DeviceID
+	workCh, err := a.svc.CreateChannel(ctx, "Design", []string{idA})
+	if err != nil {
+		t.Fatalf("CreateChannel(Design): %v", err)
+	}
+	if _, err := a.svc.SendText(ctx, "default-before-pair"); err != nil {
+		t.Fatalf("SendText(default): %v", err)
+	}
+	if _, err := a.svc.SendTextInChannel(ctx, workCh.ChannelID, "design-before-pair"); err != nil {
+		t.Fatalf("SendTextInChannel(Design): %v", err)
+	}
+
+	// Host A creates a channel-targeted pairing code for Design.
+	codeDesign, tok, err := a.svc.CreateChannelPairingCode(ctx, workCh.ChannelID, 60)
+	if err != nil {
+		t.Fatalf("CreateChannelPairingCode: %v", err)
+	}
+	if tok.ChannelID != workCh.ChannelID {
+		t.Fatalf("PairingToken.ChannelID = %q, want %q", tok.ChannelID, workCh.ChannelID)
+	}
+
+	d := newRealStoreTestNode(t, net, "NodeD", 0)
+	if err := d.svc.JoinWithPairingCode(ctx, codeDesign); err != nil {
+		t.Fatalf("D.JoinWithPairingCode: %v", err)
+	}
+	idD := d.svc.Identity().DeviceID
+
+	// D must belong to BOTH default and Design, and sync history from both.
+	waitUntil(t, 4*time.Second, "D joins default & Design and syncs both", func() bool {
+		defCh, _ := d.svc.GetChannel(model.DefaultChannelID)
+		desCh, _ := d.svc.GetChannel(workCh.ChannelID)
+		if defCh == nil || !defCh.HasMember(idD) || desCh == nil || !desCh.HasMember(idD) {
+			return false
+		}
+		defMsgs, _ := d.svc.ListMessages(20, "")
+		desMsgs, _ := d.svc.ListChannelMessages(workCh.ChannelID, 20, "")
+		return len(defMsgs) == 1 && len(desMsgs) == 1
+	})
+
+	// Peer B must also observe D in Design via gossiped ChannelEventMemberAdd.
+	waitUntil(t, 3*time.Second, "B observes D in Design", func() bool {
+		desCh, _ := b.svc.GetChannel(workCh.ChannelID)
+		return desCh != nil && desCh.HasMember(idD)
+	})
+
+	// Legacy v1 compatibility: peer D sends a HelloPayload WITHOUT ChannelClocks (nil).
+	// Node A must still serve default channel messages and skip custom channels.
+	ctrlStream, err := d.tr.OpenStream(ctx, idA, model.StreamKindControl)
+	if err != nil {
+		t.Fatalf("D.OpenStream(Control): %v", err)
+	}
+	defer ctrlStream.Close()
+	if err := syncproto.WriteFrame(ctrlStream, syncproto.ControlFrame{
+		Type: syncproto.FrameHello,
+		Hello: &syncproto.HelloPayload{
+			DeviceID:   idD,
+			DeviceName: "LegacyV1NodeD",
+			Platform:   "linux",
+			GroupID:    a.svc.Identity().GroupID,
+			Route:      d.tr.CurrentRoute(),
+			// ChannelClocks intentionally nil to emulate a legacy v1 peer.
+			VectorClock: model.VectorClock{},
+		},
+	}); err != nil {
+		t.Fatalf("WriteFrame(legacy Hello): %v", err)
+	}
+
+	var receivedMsgs []model.Message
+	for {
+		var frame syncproto.ControlFrame
+		if err := syncproto.ReadFrame(ctrlStream, &frame); err != nil {
+			break
+		}
+		if frame.Type == syncproto.FrameMsgBatch && frame.MsgBatch != nil {
+			receivedMsgs = append(receivedMsgs, frame.MsgBatch.Messages...)
+		}
+	}
+	if len(receivedMsgs) != 1 || model.NormalizeChannelID(receivedMsgs[0].ChannelID) != model.DefaultChannelID {
+		t.Fatalf("expected legacy v1 Hello to receive only 1 default channel message, got %+v", receivedMsgs)
 	}
 }

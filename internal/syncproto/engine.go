@@ -154,11 +154,19 @@ func (s *Service) handleControlStream(ctx context.Context, peerDeviceID string, 
 				s.applyMemberEvents(ctx, frame.MemberEvents.Events, peerDeviceID)
 			}
 
+		case FrameChannelEvents:
+			if frame.ChannelEvents != nil && len(frame.ChannelEvents.Events) > 0 {
+				s.applyChannelEvents(ctx, frame.ChannelEvents.Events, peerDeviceID)
+			}
+
 		case FrameMsgSyncRequest:
 			if frame.MsgSyncRequest == nil {
 				return
 			}
-			s.writeMessagesAfterClock(stream, frame.MsgSyncRequest.VectorClock)
+			chID := model.NormalizeChannelID(frame.MsgSyncRequest.ChannelID)
+			if s.canSyncChannelWithPeer(chID, peerDeviceID) {
+				s.writeMessagesAfterClock(stream, chID, frame.MsgSyncRequest.VectorClock)
+			}
 			return
 
 		case FrameMsgBatch:
@@ -233,8 +241,25 @@ func (s *Service) handleHelloFrame(ctx context.Context, peerDeviceID string, hel
 		})
 	}
 
-	// Send messages after peer's VectorClock.
-	s.writeMessagesAfterClock(stream, hello.VectorClock)
+	// Send channel events this peer doesn't have yet BEFORE channel messages so membership is up-to-date.
+	missingChEvents := s.missingChannelEventsFor(id.GroupID, hello.ChannelEventIDs)
+	if len(missingChEvents) > 0 {
+		_ = WriteFrame(stream, ControlFrame{
+			Type: FrameChannelEvents,
+			ChannelEvents: &ChannelEventsPayload{
+				Events: missingChEvents,
+			},
+		})
+	}
+
+	// Send messages after peer's per-channel VectorClock for shared non-deleted channels only.
+	for _, ch := range s.sharedChannelsWith(peerDeviceID) {
+		peerVC, ok := peerChannelClock(hello, ch.ChannelID)
+		if !ok {
+			continue
+		}
+		s.writeMessagesAfterClock(stream, ch.ChannelID, peerVC)
+	}
 
 	// Reply with our own Hello so initiator can push anything we are missing.
 	if !hello.IsReply {
@@ -248,11 +273,15 @@ func (s *Service) handleHelloFrame(ctx context.Context, peerDeviceID string, hel
 	}
 }
 
-func (s *Service) writeMessagesAfterClock(w io.Writer, vc model.VectorClock) {
-	msgs, err := s.store.MessagesAfterClock(vc, maxSyncMessagesOnce)
+func (s *Service) writeMessagesAfterClock(w io.Writer, channelID string, vc model.VectorClock) {
+	msgs, err := s.store.MessagesAfterClock(channelID, vc, maxSyncMessagesOnce)
 	if err != nil || len(msgs) == 0 {
 		return
 	}
+	s.writeMessageBatches(w, msgs)
+}
+
+func (s *Service) writeMessageBatches(w io.Writer, msgs []model.Message) bool {
 	for i := 0; i < len(msgs); i += msgBatchLimit {
 		end := i + msgBatchLimit
 		if end > len(msgs) {
@@ -266,18 +295,38 @@ func (s *Service) writeMessagesAfterClock(w io.Writer, vc model.VectorClock) {
 			Type:     FrameMsgBatch,
 			MsgBatch: &MsgBatchPayload{Messages: batch},
 		}); err != nil {
-			return
+			return false
 		}
 	}
+	return true
 }
 
 func (s *Service) buildHelloPayload(isReply bool) (*HelloPayload, error) {
 	id := s.Identity()
 	cfg := s.Config()
-	vc, err := s.store.VectorClock()
+	vc, err := s.store.VectorClock(model.DefaultChannelID)
 	if err != nil {
 		vc = model.VectorClock{}
 	}
+	allClocks, err := s.store.ChannelVectorClocks()
+	if err != nil {
+		allClocks = model.ChannelVectorClock{}
+	}
+	channels, err := s.store.ListChannels(false)
+	if err != nil {
+		channels = nil
+	}
+	channelClocks := make(model.ChannelVectorClock)
+	for _, ch := range channels {
+		if ch.HasMember(id.DeviceID) {
+			if c := allClocks[ch.ChannelID]; c != nil {
+				channelClocks[ch.ChannelID] = c
+			} else {
+				channelClocks[ch.ChannelID] = model.VectorClock{}
+			}
+		}
+	}
+
 	events, err := s.store.ListMemberEvents()
 	if err != nil {
 		events = nil
@@ -288,16 +337,30 @@ func (s *Service) buildHelloPayload(isReply bool) (*HelloPayload, error) {
 			eventIDs = append(eventIDs, ev.EventID)
 		}
 	}
+
+	chEvents, err := s.store.ListChannelEvents()
+	if err != nil {
+		chEvents = nil
+	}
+	chEventIDs := make([]string, 0, len(chEvents))
+	for _, ev := range chEvents {
+		if ev.GroupID == id.GroupID {
+			chEventIDs = append(chEventIDs, ev.EventID)
+		}
+	}
+
 	return &HelloPayload{
-		DeviceID:       id.DeviceID,
-		DeviceName:     cfg.DeviceName,
-		Platform:       id.Platform,
-		GroupID:        id.GroupID,
-		Route:          s.currentRoute(),
-		VectorClock:    vc,
-		MemberEventIDs: eventIDs,
-		DirectAddrs:    s.LocalDirectAddrs(),
-		IsReply:        isReply,
+		DeviceID:        id.DeviceID,
+		DeviceName:      cfg.DeviceName,
+		Platform:        id.Platform,
+		GroupID:         id.GroupID,
+		Route:           s.currentRoute(),
+		VectorClock:     vc,
+		ChannelClocks:   channelClocks,
+		MemberEventIDs:  eventIDs,
+		ChannelEventIDs: chEventIDs,
+		DirectAddrs:     s.LocalDirectAddrs(),
+		IsReply:         isReply,
 	}, nil
 }
 
@@ -361,6 +424,10 @@ func (s *Service) syncWithPeer(ctx context.Context, peerDeviceID string) {
 			if frame.MemberEvents != nil && len(frame.MemberEvents.Events) > 0 {
 				s.applyMemberEvents(ctx, frame.MemberEvents.Events, peerDeviceID)
 			}
+		case FrameChannelEvents:
+			if frame.ChannelEvents != nil && len(frame.ChannelEvents.Events) > 0 {
+				s.applyChannelEvents(ctx, frame.ChannelEvents.Events, peerDeviceID)
+			}
 		case FrameMsgBatch:
 			if frame.MsgBatch != nil && len(frame.MsgBatch.Messages) > 0 {
 				s.ingestRemoteMessages(frame.MsgBatch.Messages, peerDeviceID)
@@ -383,10 +450,21 @@ func (s *Service) syncWithPeer(ctx context.Context, peerDeviceID string) {
 		s.recordLearnedDirectAddrs(peerDeviceID, peerHello.DirectAddrs)
 	}
 
-	// Push any events or messages the remote peer is still missing.
+	// Push any member/channel events or shared-channel messages the remote peer is still missing.
 	missingEvents := s.missingEventsFor(id.GroupID, peerHello.MemberEventIDs)
-	missingMsgs, _ := s.store.MessagesAfterClock(peerHello.VectorClock, maxSyncMessagesOnce)
-	if len(missingEvents) == 0 && len(missingMsgs) == 0 {
+	missingChEvents := s.missingChannelEventsFor(id.GroupID, peerHello.ChannelEventIDs)
+	var missingMsgs []model.Message
+	for _, ch := range s.sharedChannelsWith(peerDeviceID) {
+		peerVC, ok := peerChannelClock(peerHello, ch.ChannelID)
+		if !ok {
+			continue
+		}
+		msgs, err := s.store.MessagesAfterClock(ch.ChannelID, peerVC, maxSyncMessagesOnce)
+		if err == nil && len(msgs) > 0 {
+			missingMsgs = append(missingMsgs, msgs...)
+		}
+	}
+	if len(missingEvents) == 0 && len(missingChEvents) == 0 && len(missingMsgs) == 0 {
 		return
 	}
 
@@ -402,29 +480,26 @@ func (s *Service) syncWithPeer(ctx context.Context, peerDeviceID string) {
 	defer stopPush()
 
 	if len(missingEvents) > 0 {
-		_ = WriteFrame(pushStream, ControlFrame{
+		if err := WriteFrame(pushStream, ControlFrame{
 			Type: FrameMemberEvents,
 			MemberEvents: &MemberEventsPayload{
 				Events: missingEvents,
 			},
-		})
-	}
-	for i := 0; i < len(missingMsgs); i += msgBatchLimit {
-		end := i + msgBatchLimit
-		if end > len(missingMsgs) {
-			end = len(missingMsgs)
-		}
-		batch := make([]model.Message, 0, end-i)
-		for _, m := range missingMsgs[i:end] {
-			batch = append(batch, s.prepareMessageForWire(m))
-		}
-		if err := WriteFrame(pushStream, ControlFrame{
-			Type:     FrameMsgBatch,
-			MsgBatch: &MsgBatchPayload{Messages: batch},
 		}); err != nil {
 			return
 		}
 	}
+	if len(missingChEvents) > 0 {
+		if err := WriteFrame(pushStream, ControlFrame{
+			Type: FrameChannelEvents,
+			ChannelEvents: &ChannelEventsPayload{
+				Events: missingChEvents,
+			},
+		}); err != nil {
+			return
+		}
+	}
+	s.writeMessageBatches(pushStream, missingMsgs)
 }
 
 func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
@@ -473,6 +548,7 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 		writeErr("pairing code already used")
 		return
 	}
+	targetChannelID := model.NormalizeChannelID(s.pair.channelID)
 	s.pair = nil
 	s.pairMu.Unlock()
 
@@ -481,6 +557,7 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 	if epoch == 0 {
 		epoch = 1
 	}
+	now := time.Now().UnixMilli()
 	routeCopy := req.Route
 	ev := model.MemberEvent{
 		EventID:        model.NewULID(),
@@ -493,7 +570,7 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 		Route:          &routeCopy,
 		Epoch:          epoch,
 		IssuerDeviceID: id.DeviceID,
-		CreatedAt:      time.Now().UnixMilli(),
+		CreatedAt:      now,
 	}
 	if err := model.SignMemberEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
 		writeErr("failed to sign membership event")
@@ -503,6 +580,49 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 	if _, err := s.applyMemberEvent(ev, ""); err != nil {
 		writeErr(fmt.Sprintf("failed to persist new member: %v", err))
 		return
+	}
+
+	var newChannelEvents []model.ChannelEvent
+	defaultAddEv := model.ChannelEvent{
+		EventID:        model.NewULID(),
+		GroupID:        id.GroupID,
+		ChannelID:      model.DefaultChannelID,
+		Kind:           model.ChannelEventMemberAdd,
+		TargetDeviceID: req.DeviceID,
+		IssuerDeviceID: id.DeviceID,
+		CreatedAt:      now,
+	}
+	if err := model.SignChannelEvent(&defaultAddEv, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
+		writeErr("failed to sign default channel membership event")
+		return
+	}
+	if _, err := s.applyChannelEvent(ctx, defaultAddEv, ""); err != nil {
+		writeErr(fmt.Sprintf("failed to persist default channel membership: %v", err))
+		return
+	}
+	newChannelEvents = append(newChannelEvents, defaultAddEv)
+
+	if targetChannelID != "" && targetChannelID != model.DefaultChannelID {
+		if ch, chErr := s.store.GetChannel(targetChannelID); chErr == nil && ch != nil && !ch.Deleted {
+			targetAddEv := model.ChannelEvent{
+				EventID:        model.NewULID(),
+				GroupID:        id.GroupID,
+				ChannelID:      targetChannelID,
+				Kind:           model.ChannelEventMemberAdd,
+				TargetDeviceID: req.DeviceID,
+				IssuerDeviceID: id.DeviceID,
+				CreatedAt:      now,
+			}
+			if err := model.SignChannelEvent(&targetAddEv, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
+				writeErr("failed to sign target channel membership event")
+				return
+			}
+			if _, err := s.applyChannelEvent(ctx, targetAddEv, ""); err != nil {
+				writeErr(fmt.Sprintf("failed to persist target channel membership: %v", err))
+				return
+			}
+			newChannelEvents = append(newChannelEvents, targetAddEv)
+		}
 	}
 
 	devices, err := s.store.ListDevices(true)
@@ -521,6 +641,17 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 			groupEvents = append(groupEvents, e)
 		}
 	}
+	allChEvents, err := s.store.ListChannelEvents()
+	if err != nil {
+		writeErr("failed to load channel events")
+		return
+	}
+	groupChEvents := make([]model.ChannelEvent, 0, len(allChEvents))
+	for _, e := range allChEvents {
+		if e.GroupID == id.GroupID {
+			groupChEvents = append(groupChEvents, e)
+		}
+	}
 
 	resp := PairResponse{
 		OK:              true,
@@ -529,13 +660,15 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 		GroupPrivateKey: cloneBytes(id.GroupPrivateKey),
 		Devices:         devices,
 		MemberEvents:    groupEvents,
+		ChannelEvents:   groupChEvents,
 	}
 	_ = WriteFrame(conn, resp)
 
-	// Close the temporary pairing listener and gossip the new member to all other online peers.
+	// Close the temporary pairing listener and gossip the new member + channel memberships to other online peers.
 	_ = s.tr.StopPairing()
 	s.goBackground(func(bgCtx context.Context) {
 		s.gossipMemberEvents(bgCtx, []model.MemberEvent{ev}, req.DeviceID)
+		s.gossipChannelEvents(bgCtx, newChannelEvents, req.DeviceID)
 	})
 }
 
@@ -683,9 +816,28 @@ func (s *Service) applyMemberEvent(ev model.MemberEvent, fromPeerID string) (boo
 		}
 	}
 
+	var (
+		removedOrDeleted []string
+		newlyJoined      []string
+		peersGained      []string
+		chChanged        bool
+	)
+	if changed && (ev.Kind == model.MemberEventAdd || ev.Kind == model.MemberEventRevoke) {
+		removedOrDeleted, newlyJoined, peersGained, chChanged, _ = s.recomputeChannelsLocked()
+	}
+
 	if changed {
 		s.refreshTransportPeers()
 		s.emit(model.AppEvent{Type: model.EventDevicesUpdated})
+	}
+	for _, chID := range removedOrDeleted {
+		_ = s.store.DeleteMessagesByChannel(chID)
+	}
+	if chChanged {
+		s.emit(model.AppEvent{Type: model.EventChannelsUpdated})
+	}
+	if len(newlyJoined) > 0 || len(peersGained) > 0 {
+		s.triggerChannelSync(newlyJoined, peersGained)
 	}
 	return true, nil
 }
@@ -747,6 +899,420 @@ func (s *Service) gossipMemberEvents(ctx context.Context, events []model.MemberE
 	s.broadcastControlFrame(ctx, frame, excludePeerID)
 }
 
+func (s *Service) ensureChannelsInitialized() error {
+	s.memberMu.Lock()
+	removedOrDeleted, _, _, changed, err := s.recomputeChannelsLocked()
+	s.memberMu.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, chID := range removedOrDeleted {
+		_ = s.store.DeleteMessagesByChannel(chID)
+	}
+	if changed {
+		s.emit(model.AppEvent{Type: model.EventChannelsUpdated})
+	}
+	return nil
+}
+
+func (s *Service) applyChannelEvents(ctx context.Context, events []model.ChannelEvent, fromPeerID string) {
+	sorted := append([]model.ChannelEvent(nil), events...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].CreatedAt != sorted[j].CreatedAt {
+			return sorted[i].CreatedAt < sorted[j].CreatedAt
+		}
+		return sorted[i].EventID < sorted[j].EventID
+	})
+
+	var newlyApplied []model.ChannelEvent
+	var allRemoved []string
+	var allJoined []string
+	peersGainedSet := make(map[string]struct{})
+	anyChanged := false
+
+	for _, ev := range sorted {
+		s.memberMu.Lock()
+		applied, removed, joined, peersGained, err := s.applyChannelEventLocked(ev)
+		s.memberMu.Unlock()
+		if err == nil && applied {
+			anyChanged = true
+			newlyApplied = append(newlyApplied, ev)
+			allRemoved = append(allRemoved, removed...)
+			allJoined = append(allJoined, joined...)
+			for _, pid := range peersGained {
+				peersGainedSet[pid] = struct{}{}
+			}
+		}
+	}
+
+	if !anyChanged {
+		return
+	}
+	peersGained := make([]string, 0, len(peersGainedSet))
+	for pid := range peersGainedSet {
+		peersGained = append(peersGained, pid)
+	}
+	sort.Strings(peersGained)
+	s.postChannelMutationEffects(ctx, newlyApplied, fromPeerID, allRemoved, allJoined, peersGained)
+}
+
+func (s *Service) applyChannelEvent(ctx context.Context, ev model.ChannelEvent, fromPeerID string) (bool, error) {
+	s.memberMu.Lock()
+	applied, removed, joined, peersGained, err := s.applyChannelEventLocked(ev)
+	s.memberMu.Unlock()
+	if err != nil || !applied {
+		return applied, err
+	}
+	s.postChannelMutationEffects(ctx, []model.ChannelEvent{ev}, fromPeerID, removed, joined, peersGained)
+	return true, nil
+}
+
+func (s *Service) applyChannelEventLocked(ev model.ChannelEvent) (applied bool, removedOrDeleted []string, newlyJoined []string, peersGained []string, err error) {
+	id := s.Identity()
+	if ev.EventID == "" {
+		return false, nil, nil, nil, errors.New("channel event id is empty")
+	}
+	if ev.GroupID != id.GroupID {
+		return false, nil, nil, nil, errors.New("channel event group mismatch")
+	}
+	if !model.VerifyChannelEvent(ev, ed25519.PublicKey(id.GroupPublicKey)) {
+		return false, nil, nil, nil, errors.New("invalid channel event signature")
+	}
+	switch ev.Kind {
+	case model.ChannelEventCreate,
+		model.ChannelEventRename,
+		model.ChannelEventDelete,
+		model.ChannelEventMemberAdd,
+		model.ChannelEventMemberRemove:
+	default:
+		return false, nil, nil, nil, fmt.Errorf("unknown channel event kind %q", ev.Kind)
+	}
+
+	inserted, err := s.store.SaveChannelEvent(ev)
+	if err != nil {
+		return false, nil, nil, nil, err
+	}
+	if !inserted {
+		return false, nil, nil, nil, nil
+	}
+
+	removedOrDeleted, newlyJoined, peersGained, _, err = s.recomputeChannelsLocked()
+	if err != nil {
+		return false, nil, nil, nil, err
+	}
+	return true, removedOrDeleted, newlyJoined, peersGained, nil
+}
+
+func (s *Service) postChannelMutationEffects(ctx context.Context, events []model.ChannelEvent, excludePeerID string, removedOrDeleted, newlyJoined, peersGained []string) {
+	for _, chID := range removedOrDeleted {
+		_ = s.store.DeleteMessagesByChannel(chID)
+	}
+	s.emit(model.AppEvent{Type: model.EventChannelsUpdated})
+
+	if len(events) > 0 && excludePeerID != "" {
+		// Re-gossip newly received events to other online peers.
+		s.gossipChannelEvents(ctx, events, excludePeerID)
+	} else if len(events) > 0 && excludePeerID == "" {
+		// Locally originated event: gossip asynchronously or synchronously via caller context.
+		s.gossipChannelEvents(ctx, events, "")
+	}
+
+	if len(newlyJoined) > 0 || len(peersGained) > 0 {
+		s.triggerChannelSync(newlyJoined, peersGained)
+	}
+}
+
+func (s *Service) triggerChannelSync(newlyJoined, peersGained []string) {
+	if len(newlyJoined) > 0 {
+		s.goBackground(func(bgCtx context.Context) {
+			s.syncAllPeers(bgCtx)
+		})
+		return
+	}
+	for _, pid := range peersGained {
+		peerID := pid
+		s.goBackground(func(bgCtx context.Context) {
+			s.syncWithPeer(bgCtx, peerID)
+		})
+	}
+}
+
+// recomputeChannelsLocked deterministically projects channel state from active non-revoked
+// devices and ordered channel events. Caller must hold s.memberMu.
+func (s *Service) recomputeChannelsLocked() (removedOrDeleted []string, newlyJoined []string, peersGained []string, changed bool, err error) {
+	id := s.Identity()
+	selfID := id.DeviceID
+
+	oldChannels, err := s.store.ListChannels(true)
+	if err != nil {
+		return nil, nil, nil, false, err
+	}
+	oldByID := make(map[string]model.Channel, len(oldChannels))
+	for _, ch := range oldChannels {
+		oldByID[model.NormalizeChannelID(ch.ChannelID)] = ch
+	}
+
+	devices, err := s.store.ListDevices(false)
+	if err != nil {
+		return nil, nil, nil, false, err
+	}
+	activeSet := make(map[string]bool, len(devices))
+	for _, d := range devices {
+		if !d.Revoked && d.DeviceID != "" {
+			activeSet[d.DeviceID] = true
+		}
+	}
+
+	events, err := s.store.ListChannelEvents()
+	if err != nil {
+		return nil, nil, nil, false, err
+	}
+	sort.Slice(events, func(i, j int) bool {
+		if events[i].CreatedAt != events[j].CreatedAt {
+			return events[i].CreatedAt < events[j].CreatedAt
+		}
+		return events[i].EventID < events[j].EventID
+	})
+
+	type channelState struct {
+		channelID string
+		name      string
+		isDefault bool
+		members   map[string]bool
+		deleted   bool
+		createdAt int64
+		updatedAt int64
+	}
+
+	states := make(map[string]*channelState)
+	defaultMembers := make(map[string]bool, len(activeSet))
+	for devID := range activeSet {
+		defaultMembers[devID] = true
+	}
+	states[model.DefaultChannelID] = &channelState{
+		channelID: model.DefaultChannelID,
+		name:      "",
+		isDefault: true,
+		members:   defaultMembers,
+	}
+
+	for _, ev := range events {
+		if ev.GroupID != id.GroupID {
+			continue
+		}
+		chID := model.NormalizeChannelID(ev.ChannelID)
+		switch ev.Kind {
+		case model.ChannelEventCreate:
+			if chID == model.DefaultChannelID || states[chID] != nil {
+				continue
+			}
+			mset := make(map[string]bool, len(ev.Members))
+			for _, m := range ev.Members {
+				if activeSet[m] {
+					mset[m] = true
+				}
+			}
+			states[chID] = &channelState{
+				channelID: chID,
+				name:      strings.TrimSpace(ev.Name),
+				isDefault: false,
+				members:   mset,
+				createdAt: ev.CreatedAt,
+				updatedAt: ev.CreatedAt,
+			}
+
+		case model.ChannelEventRename:
+			st := states[chID]
+			if st == nil || st.deleted {
+				continue
+			}
+			st.name = strings.TrimSpace(ev.Name)
+			if ev.CreatedAt > st.updatedAt {
+				st.updatedAt = ev.CreatedAt
+			}
+
+		case model.ChannelEventDelete:
+			if chID == model.DefaultChannelID {
+				continue
+			}
+			st := states[chID]
+			if st == nil {
+				continue
+			}
+			st.deleted = true
+			st.members = make(map[string]bool)
+			if ev.CreatedAt > st.updatedAt {
+				st.updatedAt = ev.CreatedAt
+			}
+
+		case model.ChannelEventMemberAdd:
+			st := states[chID]
+			if st == nil || st.deleted {
+				continue
+			}
+			if ev.TargetDeviceID != "" && activeSet[ev.TargetDeviceID] {
+				st.members[ev.TargetDeviceID] = true
+				if ev.CreatedAt > st.updatedAt {
+					st.updatedAt = ev.CreatedAt
+				}
+			}
+
+		case model.ChannelEventMemberRemove:
+			st := states[chID]
+			if st == nil || st.deleted {
+				continue
+			}
+			if ev.TargetDeviceID != "" {
+				delete(st.members, ev.TargetDeviceID)
+				if ev.CreatedAt > st.updatedAt {
+					st.updatedAt = ev.CreatedAt
+				}
+			}
+		}
+	}
+
+	peersGainedSet := make(map[string]struct{})
+	for chID, st := range states {
+		members := make([]string, 0, len(st.members))
+		if !st.deleted {
+			for devID := range st.members {
+				if activeSet[devID] {
+					members = append(members, devID)
+				}
+			}
+			sort.Strings(members)
+		}
+		newCh := model.Channel{
+			ChannelID: st.channelID,
+			Name:      st.name,
+			IsDefault: st.isDefault,
+			Members:   members,
+			Deleted:   st.deleted,
+			CreatedAt: st.createdAt,
+			UpdatedAt: st.updatedAt,
+		}
+
+		oldCh, existed := oldByID[chID]
+		if !existed || !channelsEqual(oldCh, newCh) {
+			if err := s.store.UpsertChannel(newCh); err != nil {
+				return nil, nil, nil, false, err
+			}
+			changed = true
+		}
+
+		wasMember := existed && oldCh.HasMember(selfID)
+		isMember := newCh.HasMember(selfID)
+		if (wasMember && !isMember) || ((!existed || !oldCh.Deleted) && newCh.Deleted) {
+			removedOrDeleted = append(removedOrDeleted, chID)
+		}
+		if !wasMember && isMember {
+			newlyJoined = append(newlyJoined, chID)
+		}
+		if isMember {
+			for _, m := range newCh.Members {
+				if m == selfID {
+					continue
+				}
+				if !existed || !oldCh.HasMember(m) {
+					peersGainedSet[m] = struct{}{}
+				}
+			}
+		}
+	}
+
+	for pid := range peersGainedSet {
+		peersGained = append(peersGained, pid)
+	}
+	sort.Strings(peersGained)
+	sort.Strings(removedOrDeleted)
+	sort.Strings(newlyJoined)
+	return removedOrDeleted, newlyJoined, peersGained, changed, nil
+}
+
+func channelsEqual(a, b model.Channel) bool {
+	return a.ChannelID == b.ChannelID &&
+		a.Name == b.Name &&
+		a.IsDefault == b.IsDefault &&
+		a.Deleted == b.Deleted &&
+		a.CreatedAt == b.CreatedAt &&
+		a.UpdatedAt == b.UpdatedAt &&
+		stringSlicesEqual(a.Members, b.Members)
+}
+
+func (s *Service) missingChannelEventsFor(groupID string, remoteIDs []string) []model.ChannelEvent {
+	known := make(map[string]struct{}, len(remoteIDs))
+	for _, eid := range remoteIDs {
+		known[eid] = struct{}{}
+	}
+	all, err := s.store.ListChannelEvents()
+	if err != nil {
+		return nil
+	}
+	var missing []model.ChannelEvent
+	for _, ev := range all {
+		if ev.GroupID != groupID {
+			continue
+		}
+		if _, ok := known[ev.EventID]; !ok {
+			missing = append(missing, ev)
+		}
+	}
+	sort.Slice(missing, func(i, j int) bool {
+		if missing[i].CreatedAt != missing[j].CreatedAt {
+			return missing[i].CreatedAt < missing[j].CreatedAt
+		}
+		return missing[i].EventID < missing[j].EventID
+	})
+	return missing
+}
+
+func (s *Service) gossipChannelEvents(ctx context.Context, events []model.ChannelEvent, excludePeerID string) {
+	if len(events) == 0 {
+		return
+	}
+	frame := ControlFrame{
+		Type: FrameChannelEvents,
+		ChannelEvents: &ChannelEventsPayload{
+			Events: events,
+		},
+	}
+	s.broadcastControlFrame(ctx, frame, excludePeerID)
+}
+
+func (s *Service) sharedChannelsWith(peerDeviceID string) []model.Channel {
+	selfID := s.Identity().DeviceID
+	channels, err := s.store.ListChannels(false)
+	if err != nil {
+		return nil
+	}
+	var shared []model.Channel
+	for _, ch := range channels {
+		if !ch.Deleted && ch.HasMember(selfID) && ch.HasMember(peerDeviceID) {
+			shared = append(shared, ch)
+		}
+	}
+	return shared
+}
+
+func (s *Service) canSyncChannelWithPeer(channelID, peerDeviceID string) bool {
+	selfID := s.Identity().DeviceID
+	ch, err := s.store.GetChannel(model.NormalizeChannelID(channelID))
+	return err == nil && ch != nil && !ch.Deleted && ch.HasMember(selfID) && ch.HasMember(peerDeviceID)
+}
+
+func peerChannelClock(hello *HelloPayload, channelID string) (model.VectorClock, bool) {
+	if hello == nil {
+		return nil, false
+	}
+	if len(hello.ChannelClocks) > 0 {
+		return hello.ChannelClocks[channelID], true
+	}
+	if hello.ChannelClocks == nil && channelID == model.DefaultChannelID {
+		return hello.VectorClock, true
+	}
+	return nil, false
+}
+
 func (s *Service) broadcastMessagesAsync(msgs []model.Message) {
 	if len(msgs) == 0 {
 		return
@@ -764,20 +1330,53 @@ func (s *Service) broadcastMessages(ctx context.Context, msgs []model.Message) {
 	if len(msgs) == 0 {
 		return
 	}
-	for i := 0; i < len(msgs); i += msgBatchLimit {
-		end := i + msgBatchLimit
-		if end > len(msgs) {
-			end = len(msgs)
+	byChannel := make(map[string][]model.Message)
+	var channelOrder []string
+	for _, m := range msgs {
+		chID := model.NormalizeChannelID(m.ChannelID)
+		if _, exists := byChannel[chID]; !exists {
+			channelOrder = append(channelOrder, chID)
 		}
-		prepared := make([]model.Message, 0, end-i)
-		for _, m := range msgs[i:end] {
-			prepared = append(prepared, s.prepareMessageForWire(m))
+		m.ChannelID = chID
+		byChannel[chID] = append(byChannel[chID], m)
+	}
+
+	online := s.onlinePeerIDs("")
+	if len(online) == 0 {
+		return
+	}
+
+	for _, chID := range channelOrder {
+		ch, err := s.store.GetChannel(chID)
+		if err != nil || ch == nil || ch.Deleted {
+			continue
 		}
-		frame := ControlFrame{
-			Type:     FrameMsgBatch,
-			MsgBatch: &MsgBatchPayload{Messages: prepared},
+		var targetPeers []string
+		for _, pid := range online {
+			if ch.HasMember(pid) {
+				targetPeers = append(targetPeers, pid)
+			}
 		}
-		s.broadcastControlFrame(ctx, frame, "")
+		if len(targetPeers) == 0 {
+			continue
+		}
+
+		chMsgs := byChannel[chID]
+		for i := 0; i < len(chMsgs); i += msgBatchLimit {
+			end := i + msgBatchLimit
+			if end > len(chMsgs) {
+				end = len(chMsgs)
+			}
+			prepared := make([]model.Message, 0, end-i)
+			for _, m := range chMsgs[i:end] {
+				prepared = append(prepared, s.prepareMessageForWire(m))
+			}
+			frame := ControlFrame{
+				Type:     FrameMsgBatch,
+				MsgBatch: &MsgBatchPayload{Messages: prepared},
+			}
+			s.broadcastControlFrameToPeers(ctx, frame, targetPeers)
+		}
 	}
 }
 
@@ -790,11 +1389,47 @@ func (s *Service) broadcastBlobHave(ctx context.Context, blobHash string) {
 			DeviceID: id.DeviceID,
 		},
 	}
-	s.broadcastControlFrame(ctx, frame, "")
+	chIDs, err := s.store.BlobChannelIDs(blobHash)
+	if err != nil {
+		return
+	}
+	if len(chIDs) == 0 {
+		s.broadcastControlFrame(ctx, frame, "")
+		return
+	}
+
+	online := s.onlinePeerIDs("")
+	if len(online) == 0 {
+		return
+	}
+	allowedPeers := make(map[string]struct{})
+	for _, chID := range chIDs {
+		ch, chErr := s.store.GetChannel(chID)
+		if chErr != nil || ch == nil || ch.Deleted || !ch.HasMember(id.DeviceID) {
+			continue
+		}
+		for _, pid := range online {
+			if ch.HasMember(pid) {
+				allowedPeers[pid] = struct{}{}
+			}
+		}
+	}
+	if len(allowedPeers) == 0 {
+		return
+	}
+	targets := make([]string, 0, len(allowedPeers))
+	for pid := range allowedPeers {
+		targets = append(targets, pid)
+	}
+	sort.Strings(targets)
+	s.broadcastControlFrameToPeers(ctx, frame, targets)
 }
 
 func (s *Service) broadcastControlFrame(ctx context.Context, frame ControlFrame, excludePeerID string) {
-	peers := s.onlinePeerIDs(excludePeerID)
+	s.broadcastControlFrameToPeers(ctx, frame, s.onlinePeerIDs(excludePeerID))
+}
+
+func (s *Service) broadcastControlFrameToPeers(ctx context.Context, frame ControlFrame, peers []string) {
 	if len(peers) == 0 {
 		return
 	}
@@ -831,8 +1466,25 @@ func (s *Service) sendControlFrame(ctx context.Context, peerDeviceID string, fra
 
 func (s *Service) ingestRemoteMessages(msgs []model.Message, fromPeerID string) {
 	cfg := s.Config()
+	selfID := s.Identity().DeviceID
+
+	channelAccessCache := make(map[string]bool)
+	canAcceptForChannel := func(chID string) bool {
+		if ok, cached := channelAccessCache[chID]; cached {
+			return ok
+		}
+		ch, err := s.store.GetChannel(chID)
+		allowed := err == nil && ch != nil && !ch.Deleted && ch.HasMember(selfID) && ch.HasMember(fromPeerID)
+		channelAccessCache[chID] = allowed
+		return allowed
+	}
 
 	for _, msg := range msgs {
+		msg.ChannelID = model.NormalizeChannelID(msg.ChannelID)
+		if !canAcceptForChannel(msg.ChannelID) {
+			continue
+		}
+
 		var autoDownloadHash string
 
 		if msg.Kind == model.MessageKindFile && msg.File != nil {
@@ -882,8 +1534,9 @@ func (s *Service) ingestRemoteMessages(msgs []model.Message, fromPeerID string) 
 		}
 		msgCopy := cloneMessage(msg)
 		s.emit(model.AppEvent{
-			Type:    evType,
-			Message: &msgCopy,
+			Type:      evType,
+			ChannelID: msg.ChannelID,
+			Message:   &msgCopy,
 		})
 
 		if autoDownloadHash != "" {
@@ -956,6 +1609,14 @@ func (s *Service) handleChunkStream(ctx context.Context, peerDeviceID string, st
 			BlobHash: req.BlobHash,
 			Index:    req.Index,
 		}
+		if !s.isPeerAuthorizedForBlob(peerDeviceID, req.BlobHash) {
+			resp.Error = "access denied: peer not in blob channel"
+			if err := WriteFrame(stream, resp); err != nil {
+				log.Printf("syncproto: serve chunk write failed blob=%s idx=%d peer=%s: %v", shortHashForLog(req.BlobHash), req.Index, shortHashForLog(peerDeviceID), err)
+				return
+			}
+			continue
+		}
 		data, err := s.cas.ReadChunk(req.BlobHash, req.Index)
 		if err != nil {
 			log.Printf("syncproto: serve chunk read failed blob=%s idx=%d peer=%s: %v", shortHashForLog(req.BlobHash), req.Index, shortHashForLog(peerDeviceID), err)
@@ -969,6 +1630,27 @@ func (s *Service) handleChunkStream(ctx context.Context, peerDeviceID string, st
 			return
 		}
 	}
+}
+
+func (s *Service) isPeerAuthorizedForBlob(peerDeviceID, blobHash string) bool {
+	if blobHash == "" {
+		return false
+	}
+	chIDs, err := s.store.BlobChannelIDs(blobHash)
+	if err != nil {
+		return false
+	}
+	if len(chIDs) == 0 {
+		return true
+	}
+	selfID := s.Identity().DeviceID
+	for _, chID := range chIDs {
+		ch, err := s.store.GetChannel(chID)
+		if err == nil && ch != nil && !ch.Deleted && ch.HasMember(selfID) && ch.HasMember(peerDeviceID) {
+			return true
+		}
+	}
+	return false
 }
 
 func shortHashForLog(v string) string {

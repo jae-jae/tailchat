@@ -71,6 +71,7 @@ func (a *activeTransfer) getAction() transferStopAction {
 
 type pairingSession struct {
 	secret    string
+	channelID string
 	expiresAt int64
 }
 
@@ -229,6 +230,15 @@ func (s *Service) Start(ctx context.Context) error {
 		s.started = false
 		s.mu.Unlock()
 		return fmt.Errorf("bootstrap self device: %w", err)
+	}
+
+	if err := s.ensureChannelsInitialized(); err != nil {
+		_ = s.tr.Close(ctx)
+		runCancel()
+		s.mu.Lock()
+		s.started = false
+		s.mu.Unlock()
+		return fmt.Errorf("bootstrap channels: %w", err)
 	}
 
 	if err := s.applyDirectTransportConfig(); err != nil {
@@ -533,9 +543,341 @@ func (s *Service) UpdateDERP(ctx context.Context, derp model.DERPConfig) error {
 	return nil
 }
 
-// SendText creates, persists, and broadcasts a text message.
-func (s *Service) SendText(ctx context.Context, text string) (*model.Message, error) {
+// --- Channels ---
+
+// ListChannels returns all non-deleted channels from the local store.
+func (s *Service) ListChannels() ([]model.Channel, error) {
+	channels, err := s.store.ListChannels(false)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.Channel, len(channels))
+	for i, ch := range channels {
+		out[i] = ch.Clone()
+	}
+	return out, nil
+}
+
+// GetChannel returns a channel by ID (normalizing empty to DefaultChannelID).
+func (s *Service) GetChannel(channelID string) (*model.Channel, error) {
+	chID := model.NormalizeChannelID(channelID)
+	ch, err := s.store.GetChannel(chID)
+	if err != nil || ch == nil {
+		return ch, err
+	}
+	cp := ch.Clone()
+	return &cp, nil
+}
+
+// CreateChannel creates, signs, persists, and gossips a new custom channel.
+func (s *Service) CreateChannel(ctx context.Context, name string, memberDeviceIDs []string) (*model.Channel, error) {
 	if err := s.requireStarted(); err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, errors.New("channel name cannot be empty")
+	}
+
+	id := s.Identity()
+
+	s.memberMu.Lock()
+	memberSet := make(map[string]struct{}, len(memberDeviceIDs)+1)
+	for _, raw := range memberDeviceIDs {
+		devID := strings.TrimSpace(raw)
+		if devID == "" {
+			continue
+		}
+		dev, err := s.store.GetDevice(devID)
+		if err != nil {
+			s.memberMu.Unlock()
+			return nil, err
+		}
+		if dev == nil || dev.Revoked {
+			s.memberMu.Unlock()
+			return nil, fmt.Errorf("device %s is not an active group member", devID)
+		}
+		memberSet[devID] = struct{}{}
+	}
+	if len(memberSet) == 0 {
+		memberSet[id.DeviceID] = struct{}{}
+	}
+	members := make([]string, 0, len(memberSet))
+	for devID := range memberSet {
+		members = append(members, devID)
+	}
+	sort.Strings(members)
+
+	chID := model.NewULID()
+	ev := model.ChannelEvent{
+		EventID:        model.NewULID(),
+		GroupID:        id.GroupID,
+		ChannelID:      chID,
+		Kind:           model.ChannelEventCreate,
+		Name:           trimmed,
+		Members:        members,
+		IssuerDeviceID: id.DeviceID,
+		CreatedAt:      time.Now().UnixMilli(),
+	}
+	if err := model.SignChannelEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
+		s.memberMu.Unlock()
+		return nil, fmt.Errorf("sign channel create event: %w", err)
+	}
+	applied, removedOrDeleted, newlyJoined, peersGained, err := s.applyChannelEventLocked(ev)
+	s.memberMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if applied {
+		s.postChannelMutationEffects(ctx, []model.ChannelEvent{ev}, "", removedOrDeleted, newlyJoined, peersGained)
+	}
+
+	return s.GetChannel(chID)
+}
+
+// RenameChannel updates the display name of an existing non-deleted channel (including default).
+func (s *Service) RenameChannel(ctx context.Context, channelID, newName string) error {
+	if err := s.requireStarted(); err != nil {
+		return err
+	}
+	chID := model.NormalizeChannelID(channelID)
+	trimmed := strings.TrimSpace(newName)
+	if trimmed == "" {
+		return errors.New("channel name cannot be empty")
+	}
+
+	id := s.Identity()
+
+	s.memberMu.Lock()
+	ch, err := s.store.GetChannel(chID)
+	if err != nil {
+		s.memberMu.Unlock()
+		return err
+	}
+	if ch == nil || ch.Deleted {
+		s.memberMu.Unlock()
+		return fmt.Errorf("channel %s not found", chID)
+	}
+	ev := model.ChannelEvent{
+		EventID:        model.NewULID(),
+		GroupID:        id.GroupID,
+		ChannelID:      chID,
+		Kind:           model.ChannelEventRename,
+		Name:           trimmed,
+		IssuerDeviceID: id.DeviceID,
+		CreatedAt:      time.Now().UnixMilli(),
+	}
+	if err := model.SignChannelEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
+		s.memberMu.Unlock()
+		return fmt.Errorf("sign channel rename event: %w", err)
+	}
+	applied, removedOrDeleted, newlyJoined, peersGained, err := s.applyChannelEventLocked(ev)
+	s.memberMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if applied {
+		s.postChannelMutationEffects(ctx, []model.ChannelEvent{ev}, "", removedOrDeleted, newlyJoined, peersGained)
+	}
+	return nil
+}
+
+// DeleteChannel marks a custom channel as deleted, cleans local messages, and gossips deletion.
+func (s *Service) DeleteChannel(ctx context.Context, channelID string) error {
+	if err := s.requireStarted(); err != nil {
+		return err
+	}
+	chID := model.NormalizeChannelID(channelID)
+	if chID == model.DefaultChannelID {
+		return errors.New("cannot delete default channel")
+	}
+
+	id := s.Identity()
+
+	s.memberMu.Lock()
+	ch, err := s.store.GetChannel(chID)
+	if err != nil {
+		s.memberMu.Unlock()
+		return err
+	}
+	if ch == nil || ch.Deleted {
+		s.memberMu.Unlock()
+		return fmt.Errorf("channel %s not found", chID)
+	}
+	ev := model.ChannelEvent{
+		EventID:        model.NewULID(),
+		GroupID:        id.GroupID,
+		ChannelID:      chID,
+		Kind:           model.ChannelEventDelete,
+		IssuerDeviceID: id.DeviceID,
+		CreatedAt:      time.Now().UnixMilli(),
+	}
+	if err := model.SignChannelEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
+		s.memberMu.Unlock()
+		return fmt.Errorf("sign channel delete event: %w", err)
+	}
+	applied, removedOrDeleted, newlyJoined, peersGained, err := s.applyChannelEventLocked(ev)
+	s.memberMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if applied {
+		s.postChannelMutationEffects(ctx, []model.ChannelEvent{ev}, "", removedOrDeleted, newlyJoined, peersGained)
+	}
+	return nil
+}
+
+// AddChannelMember adds an active device to a non-deleted channel and triggers history sync.
+func (s *Service) AddChannelMember(ctx context.Context, channelID, deviceID string) error {
+	if err := s.requireStarted(); err != nil {
+		return err
+	}
+	chID := model.NormalizeChannelID(channelID)
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return errors.New("device ID is empty")
+	}
+
+	id := s.Identity()
+
+	s.memberMu.Lock()
+	ch, err := s.store.GetChannel(chID)
+	if err != nil {
+		s.memberMu.Unlock()
+		return err
+	}
+	if ch == nil || ch.Deleted {
+		s.memberMu.Unlock()
+		return fmt.Errorf("channel %s not found", chID)
+	}
+	dev, err := s.store.GetDevice(deviceID)
+	if err != nil {
+		s.memberMu.Unlock()
+		return err
+	}
+	if dev == nil || dev.Revoked {
+		s.memberMu.Unlock()
+		return fmt.Errorf("device %s is not an active group member", deviceID)
+	}
+	if ch.HasMember(deviceID) {
+		s.memberMu.Unlock()
+		return nil
+	}
+
+	ev := model.ChannelEvent{
+		EventID:        model.NewULID(),
+		GroupID:        id.GroupID,
+		ChannelID:      chID,
+		Kind:           model.ChannelEventMemberAdd,
+		TargetDeviceID: deviceID,
+		IssuerDeviceID: id.DeviceID,
+		CreatedAt:      time.Now().UnixMilli(),
+	}
+	if err := model.SignChannelEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
+		s.memberMu.Unlock()
+		return fmt.Errorf("sign channel member add event: %w", err)
+	}
+	applied, removedOrDeleted, newlyJoined, peersGained, err := s.applyChannelEventLocked(ev)
+	s.memberMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if applied {
+		s.postChannelMutationEffects(ctx, []model.ChannelEvent{ev}, "", removedOrDeleted, newlyJoined, peersGained)
+	}
+	return nil
+}
+
+// RemoveChannelMember removes a device from a channel, rejecting removal of the last remaining member.
+func (s *Service) RemoveChannelMember(ctx context.Context, channelID, deviceID string) error {
+	if err := s.requireStarted(); err != nil {
+		return err
+	}
+	chID := model.NormalizeChannelID(channelID)
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return errors.New("device ID is empty")
+	}
+
+	id := s.Identity()
+
+	s.memberMu.Lock()
+	ch, err := s.store.GetChannel(chID)
+	if err != nil {
+		s.memberMu.Unlock()
+		return err
+	}
+	if ch == nil || ch.Deleted {
+		s.memberMu.Unlock()
+		return fmt.Errorf("channel %s not found", chID)
+	}
+	if !ch.HasMember(deviceID) {
+		s.memberMu.Unlock()
+		return nil
+	}
+	activeCount := 0
+	for _, m := range ch.Members {
+		if dev, err := s.store.GetDevice(m); err == nil && dev != nil && !dev.Revoked {
+			activeCount++
+		}
+	}
+	if activeCount <= 1 {
+		s.memberMu.Unlock()
+		return errors.New("cannot remove the last remaining member from a channel")
+	}
+
+	ev := model.ChannelEvent{
+		EventID:        model.NewULID(),
+		GroupID:        id.GroupID,
+		ChannelID:      chID,
+		Kind:           model.ChannelEventMemberRemove,
+		TargetDeviceID: deviceID,
+		IssuerDeviceID: id.DeviceID,
+		CreatedAt:      time.Now().UnixMilli(),
+	}
+	if err := model.SignChannelEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
+		s.memberMu.Unlock()
+		return fmt.Errorf("sign channel member remove event: %w", err)
+	}
+	applied, removedOrDeleted, newlyJoined, peersGained, err := s.applyChannelEventLocked(ev)
+	s.memberMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if applied {
+		s.postChannelMutationEffects(ctx, []model.ChannelEvent{ev}, "", removedOrDeleted, newlyJoined, peersGained)
+	}
+	return nil
+}
+
+func (s *Service) requireChannelMember(channelID string) (string, error) {
+	chID := model.NormalizeChannelID(channelID)
+	id := s.Identity()
+	ch, err := s.store.GetChannel(chID)
+	if err != nil {
+		return "", err
+	}
+	if ch == nil || ch.Deleted {
+		return "", fmt.Errorf("channel %s not found", chID)
+	}
+	if !ch.HasMember(id.DeviceID) {
+		return "", fmt.Errorf("device is not a member of channel %s", chID)
+	}
+	return chID, nil
+}
+
+// SendText creates, persists, and broadcasts a text message in the default channel.
+func (s *Service) SendText(ctx context.Context, text string) (*model.Message, error) {
+	return s.SendTextInChannel(ctx, model.DefaultChannelID, text)
+}
+
+// SendTextInChannel creates, persists, and broadcasts a text message in channelID.
+func (s *Service) SendTextInChannel(ctx context.Context, channelID, text string) (*model.Message, error) {
+	if err := s.requireStarted(); err != nil {
+		return nil, err
+	}
+	chID, err := s.requireChannelMember(channelID)
+	if err != nil {
 		return nil, err
 	}
 	id := s.Identity()
@@ -547,6 +889,7 @@ func (s *Service) SendText(ctx context.Context, text string) (*model.Message, er
 	}
 	msg := model.Message{
 		MsgID:          model.NewULID(),
+		ChannelID:      chID,
 		AuthorDeviceID: id.DeviceID,
 		AuthorName:     cfg.DeviceName,
 		AuthorSeq:      seq,
@@ -560,16 +903,26 @@ func (s *Service) SendText(ctx context.Context, text string) (*model.Message, er
 
 	msgCopy := cloneMessage(msg)
 	s.emit(model.AppEvent{
-		Type:    model.EventMessageAdded,
-		Message: &msgCopy,
+		Type:      model.EventMessageAdded,
+		ChannelID: chID,
+		Message:   &msgCopy,
 	})
 	s.broadcastMessagesAsync([]model.Message{msg})
 	return &msg, nil
 }
 
-// SendFile ingests a local file into CAS, creates a file message, and broadcasts metadata to peers.
+// SendFile ingests a local file into CAS and broadcasts metadata in the default channel.
 func (s *Service) SendFile(ctx context.Context, filePath string) (*model.Message, error) {
+	return s.SendFileInChannel(ctx, model.DefaultChannelID, filePath)
+}
+
+// SendFileInChannel ingests a local file into CAS, creates a file message, and broadcasts metadata in channelID.
+func (s *Service) SendFileInChannel(ctx context.Context, channelID, filePath string) (*model.Message, error) {
 	if err := s.requireStarted(); err != nil {
+		return nil, err
+	}
+	chID, err := s.requireChannelMember(channelID)
+	if err != nil {
 		return nil, err
 	}
 	normPath := normalizeLocalFilePath(filePath)
@@ -589,12 +942,21 @@ func (s *Service) SendFile(ctx context.Context, filePath string) (*model.Message
 	}
 	// Preserve the original local path (with real filename & extension) rather than internal CAS blob path.
 	blob.LocalPath = normPath
-	return s.publishFileBlob(ctx, blob)
+	return s.publishFileBlob(ctx, chID, blob)
 }
 
-// SendBytes ingests in-memory bytes into CAS, creates a file message, and broadcasts metadata to peers.
+// SendBytes ingests in-memory bytes into CAS and broadcasts metadata in the default channel.
 func (s *Service) SendBytes(ctx context.Context, fileName, mimeType string, data []byte) (*model.Message, error) {
+	return s.SendBytesInChannel(ctx, model.DefaultChannelID, fileName, mimeType, data)
+}
+
+// SendBytesInChannel ingests in-memory bytes into CAS, creates a file message, and broadcasts metadata in channelID.
+func (s *Service) SendBytesInChannel(ctx context.Context, channelID, fileName, mimeType string, data []byte) (*model.Message, error) {
 	if err := s.requireStarted(); err != nil {
+		return nil, err
+	}
+	chID, err := s.requireChannelMember(channelID)
+	if err != nil {
 		return nil, err
 	}
 	blob, err := s.cas.IngestBytes(fileName, mimeType, data)
@@ -608,12 +970,13 @@ func (s *Service) SendBytes(ctx context.Context, fileName, mimeType string, data
 			}
 		}
 	}
-	return s.publishFileBlob(ctx, blob)
+	return s.publishFileBlob(ctx, chID, blob)
 }
 
-func (s *Service) publishFileBlob(ctx context.Context, blob *model.FileBlob) (*model.Message, error) {
+func (s *Service) publishFileBlob(ctx context.Context, channelID string, blob *model.FileBlob) (*model.Message, error) {
 	id := s.Identity()
 	cfg := s.Config()
+	chID := model.NormalizeChannelID(channelID)
 
 	if blob.ChunkSize <= 0 {
 		blob.ChunkSize = model.DefaultChunkSize
@@ -631,6 +994,7 @@ func (s *Service) publishFileBlob(ctx context.Context, blob *model.FileBlob) (*m
 	}
 	msg := model.Message{
 		MsgID:          model.NewULID(),
+		ChannelID:      chID,
 		AuthorDeviceID: id.DeviceID,
 		AuthorName:     cfg.DeviceName,
 		AuthorSeq:      seq,
@@ -645,18 +1009,28 @@ func (s *Service) publishFileBlob(ctx context.Context, blob *model.FileBlob) (*m
 
 	msgCopy := cloneMessage(msg)
 	s.emit(model.AppEvent{
-		Type:    model.EventMessageAdded,
-		Message: &msgCopy,
+		Type:      model.EventMessageAdded,
+		ChannelID: chID,
+		Message:   &msgCopy,
 	})
 	s.broadcastMessagesAsync([]model.Message{msg})
 	return &msg, nil
 }
 
-// DeleteMessage appends a tombstone message for msgID and broadcasts it to peers.
+// DeleteMessage appends a tombstone message for msgID and broadcasts it to members of that channel.
 func (s *Service) DeleteMessage(ctx context.Context, msgID string) error {
 	if err := s.requireStarted(); err != nil {
 		return err
 	}
+	chID := model.DefaultChannelID
+	if target, err := s.store.GetMessage(msgID); err == nil && target != nil {
+		chID = model.NormalizeChannelID(target.ChannelID)
+	}
+	chID, err := s.requireChannelMember(chID)
+	if err != nil {
+		return err
+	}
+
 	id := s.Identity()
 	cfg := s.Config()
 
@@ -666,6 +1040,7 @@ func (s *Service) DeleteMessage(ctx context.Context, msgID string) error {
 	}
 	msg := model.Message{
 		MsgID:          model.NewULID(),
+		ChannelID:      chID,
 		AuthorDeviceID: id.DeviceID,
 		AuthorName:     cfg.DeviceName,
 		AuthorSeq:      seq,
@@ -679,20 +1054,30 @@ func (s *Service) DeleteMessage(ctx context.Context, msgID string) error {
 
 	msgCopy := cloneMessage(msg)
 	s.emit(model.AppEvent{
-		Type:    model.EventMessageDeleted,
-		Message: &msgCopy,
+		Type:      model.EventMessageDeleted,
+		ChannelID: chID,
+		Message:   &msgCopy,
 	})
 	s.broadcastMessagesAsync([]model.Message{msg})
 	return nil
 }
 
-// ClearAllMessages appends tombstones for all active messages and broadcasts them to peers
-// without removing any local downloaded files or CAS blobs.
+// ClearAllMessages appends tombstones for all active messages in the default channel and broadcasts them.
 func (s *Service) ClearAllMessages(ctx context.Context) error {
+	return s.ClearChannelMessages(ctx, model.DefaultChannelID)
+}
+
+// ClearChannelMessages appends tombstones for all active messages in channelID and broadcasts them to members
+// without removing any local downloaded files or CAS blobs.
+func (s *Service) ClearChannelMessages(ctx context.Context, channelID string) error {
 	if err := s.requireStarted(); err != nil {
 		return err
 	}
-	msgs, err := s.store.ListMessages(1_000_000, "")
+	chID, err := s.requireChannelMember(channelID)
+	if err != nil {
+		return err
+	}
+	msgs, err := s.store.ListMessages(chID, 1_000_000, "")
 	if err != nil {
 		return fmt.Errorf("list messages: %w", err)
 	}
@@ -725,6 +1110,7 @@ func (s *Service) ClearAllMessages(ctx context.Context) error {
 		}
 		tombstone := model.Message{
 			MsgID:          model.NewULID(),
+			ChannelID:      chID,
 			AuthorDeviceID: id.DeviceID,
 			AuthorName:     cfg.DeviceName,
 			AuthorSeq:      seq,
@@ -737,8 +1123,9 @@ func (s *Service) ClearAllMessages(ctx context.Context) error {
 		}
 		msgCopy := cloneMessage(tombstone)
 		s.emit(model.AppEvent{
-			Type:    model.EventMessageDeleted,
-			Message: &msgCopy,
+			Type:      model.EventMessageDeleted,
+			ChannelID: chID,
+			Message:   &msgCopy,
 		})
 		tombstones = append(tombstones, tombstone)
 	}
@@ -808,9 +1195,15 @@ func (s *Service) ResolveLocalFile(ctx context.Context, blobHash string) (string
 	return localPath, nil
 }
 
-// ListMessages returns paginated messages from the local store.
+// ListMessages returns paginated messages from the default channel.
 func (s *Service) ListMessages(limit int, beforeMsgID string) ([]model.Message, error) {
-	msgs, err := s.store.ListMessages(limit, beforeMsgID)
+	return s.ListChannelMessages(model.DefaultChannelID, limit, beforeMsgID)
+}
+
+// ListChannelMessages returns paginated messages from channelID.
+func (s *Service) ListChannelMessages(channelID string, limit int, beforeMsgID string) ([]model.Message, error) {
+	chID := model.NormalizeChannelID(channelID)
+	msgs, err := s.store.ListMessages(chID, limit, beforeMsgID)
 	if err != nil {
 		return nil, err
 	}
@@ -818,9 +1211,15 @@ func (s *Service) ListMessages(limit int, beforeMsgID string) ([]model.Message, 
 	return msgs, nil
 }
 
-// SearchMessages searches messages via the local store.
+// SearchMessages searches messages in the default channel via the local store.
 func (s *Service) SearchMessages(query string, limit int) ([]model.Message, error) {
-	msgs, err := s.store.SearchMessages(query, limit)
+	return s.SearchChannelMessages(model.DefaultChannelID, query, limit)
+}
+
+// SearchChannelMessages searches messages in channelID via the local store.
+func (s *Service) SearchChannelMessages(channelID, query string, limit int) ([]model.Message, error) {
+	chID := model.NormalizeChannelID(channelID)
+	msgs, err := s.store.SearchMessages(chID, query, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1046,10 +1445,25 @@ func (s *Service) PeerStatuses() []model.PeerConnStatus {
 	return s.tr.PeerStatuses()
 }
 
-// CreatePairingCode opens a temporary pairing listener and returns a one-time pairing code.
+// CreatePairingCode opens a temporary pairing listener targeting the default channel.
 func (s *Service) CreatePairingCode(ctx context.Context, ttlSeconds int) (string, model.PairingToken, error) {
+	return s.CreateChannelPairingCode(ctx, model.DefaultChannelID, ttlSeconds)
+}
+
+// CreateChannelPairingCode opens a temporary pairing listener targeting channelID (alongside default).
+func (s *Service) CreateChannelPairingCode(ctx context.Context, channelID string, ttlSeconds int) (string, model.PairingToken, error) {
 	if err := s.requireStarted(); err != nil {
 		return "", model.PairingToken{}, err
+	}
+	chID := model.NormalizeChannelID(channelID)
+	if chID != model.DefaultChannelID {
+		ch, err := s.store.GetChannel(chID)
+		if err != nil {
+			return "", model.PairingToken{}, err
+		}
+		if ch == nil || ch.Deleted {
+			return "", model.PairingToken{}, fmt.Errorf("channel %s not found", chID)
+		}
 	}
 	if ttlSeconds <= 0 {
 		ttlSeconds = 300
@@ -1069,6 +1483,7 @@ func (s *Service) CreatePairingCode(ctx context.Context, ttlSeconds int) (string
 	s.pairMu.Lock()
 	s.pair = &pairingSession{
 		secret:    secret,
+		channelID: chID,
 		expiresAt: expiresAt,
 	}
 	s.pairMu.Unlock()
@@ -1085,6 +1500,9 @@ func (s *Service) CreatePairingCode(ctx context.Context, ttlSeconds int) (string
 		Secret:      secret,
 		DERP:        cfg.DERP,
 		ExpiresAt:   expiresAt,
+	}
+	if chID != model.DefaultChannelID {
+		tok.ChannelID = chID
 	}
 	code, err := tok.Encode()
 	if err != nil {
@@ -1193,8 +1611,40 @@ func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
 		}
 	}
 
-	// Ensure self device row is marked IsSelf and carries our latest route.
+	// Sort and replay all verified channel events from the host right after member events.
+	chEvents := append([]model.ChannelEvent(nil), resp.ChannelEvents...)
+	sort.Slice(chEvents, func(i, j int) bool {
+		if chEvents[i].CreatedAt != chEvents[j].CreatedAt {
+			return chEvents[i].CreatedAt < chEvents[j].CreatedAt
+		}
+		return chEvents[i].EventID < chEvents[j].EventID
+	})
+
 	s.memberMu.Lock()
+	var chChanged bool
+	var removedOrDeleted []string
+	for _, ev := range chEvents {
+		if ev.GroupID != resp.GroupID {
+			continue
+		}
+		applied, rem, _, _, err := s.applyChannelEventLocked(ev)
+		if err != nil {
+			s.memberMu.Unlock()
+			return fmt.Errorf("apply channel event %s: %w", ev.EventID, err)
+		}
+		if applied {
+			chChanged = true
+			removedOrDeleted = append(removedOrDeleted, rem...)
+		}
+	}
+	if len(chEvents) == 0 {
+		rem, _, _, changed, err := s.recomputeChannelsLocked()
+		if err == nil && changed {
+			chChanged = true
+			removedOrDeleted = append(removedOrDeleted, rem...)
+		}
+	}
+	// Ensure self device row is marked IsSelf and carries our latest route.
 	if dev, err := s.store.GetDevice(updatedID.DeviceID); err == nil && dev != nil {
 		dev.IsSelf = true
 		if route.RouteEpoch >= dev.RouteEpoch {
@@ -1205,11 +1655,18 @@ func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
 	}
 	s.memberMu.Unlock()
 
+	for _, chID := range removedOrDeleted {
+		_ = s.store.DeleteMessagesByChannel(chID)
+	}
+
 	s.refreshTransportPeers()
 	if err := s.applyDirectTransportConfig(); err != nil {
 		log.Printf("syncproto: direct transport post-pair warning: %v", err)
 	}
 	s.emit(model.AppEvent{Type: model.EventDevicesUpdated})
+	if chChanged {
+		s.emit(model.AppEvent{Type: model.EventChannelsUpdated})
+	}
 
 	// Trigger anti-entropy sync with all active peers asynchronously.
 	s.goBackground(func(bgCtx context.Context) {
