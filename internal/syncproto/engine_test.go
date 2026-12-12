@@ -2640,3 +2640,32 @@ func TestPlaceholderLocalhostAutoMigratesAndPropagatesToPeers(t *testing.T) {
 		t.Fatalf("custom user DeviceName overwritten on restart: got %q, want %q", got, "Jaeger's iPhone")
 	}
 }
+
+func TestServiceUpdateConfigAIFields(t *testing.T) {
+	ctx := context.Background()
+	net := newMemNetwork()
+	node := newTestNode(t, net, "Desktop", 0, 1)
+
+	// Invalid ports (<1024 except 0, or >65535) must be rejected.
+	for _, badPort := range []int{-1, 80, 1023, 65536} {
+		cfg := node.svc.Config().Clone()
+		cfg.AIEnabled = true
+		cfg.AIPort = badPort
+		if err := node.svc.UpdateConfig(ctx, cfg); err == nil {
+			t.Fatalf("UpdateConfig(AIPort=%d) succeeded, want error", badPort)
+		}
+	}
+
+	// Valid AI config must persist and survive reload from config.
+	cfg := node.svc.Config().Clone()
+	cfg.AIEnabled = true
+	cfg.AIPort = 24680
+	cfg.AIToken = "  tc_abcdef123456  "
+	if err := node.svc.UpdateConfig(ctx, cfg); err != nil {
+		t.Fatalf("UpdateConfig(valid AI): %v", err)
+	}
+	got := node.svc.Config()
+	if !got.AIEnabled || got.AIPort != 24680 || got.AIToken != "tc_abcdef123456" {
+		t.Fatalf("Config() after update = %+v", got)
+	}
+}

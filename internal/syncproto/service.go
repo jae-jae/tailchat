@@ -378,6 +378,10 @@ func (s *Service) UpdateConfig(ctx context.Context, cfg model.AppConfig) error {
 	if !cfg.DirectListenDisabled && cfg.DirectListenPort == 0 {
 		cfg.DirectListenPort = model.DefaultDirectPort
 	}
+	if cfg.AIPort != 0 && (cfg.AIPort < 1024 || cfg.AIPort > 65535) {
+		return fmt.Errorf("invalid AI listen port %d (must be 1024-65535)", cfg.AIPort)
+	}
+	cfg.AIToken = strings.TrimSpace(cfg.AIToken)
 	if len(cfg.PeerDirectAddrs) > 0 {
 		cleaned := make(map[string]string, len(cfg.PeerDirectAddrs))
 		for devID, raw := range cfg.PeerDirectAddrs {

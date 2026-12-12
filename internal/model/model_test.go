@@ -98,3 +98,29 @@ func TestChunkBitmap(t *testing.T) {
 		t.Fatalf("MissingChunks len = %d, want 7", len(missing))
 	}
 }
+
+func TestAppConfigEffectiveAIPortAndJSON(t *testing.T) {
+	var cfg AppConfig
+	if got := cfg.EffectiveAIPort(); got != DefaultAIAPIPort {
+		t.Fatalf("EffectiveAIPort() default = %d, want %d", got, DefaultAIAPIPort)
+	}
+	cfg.AIPort = 80
+	if got := cfg.EffectiveAIPort(); got != DefaultAIAPIPort {
+		t.Fatalf("EffectiveAIPort() <1024 = %d, want %d", got, DefaultAIAPIPort)
+	}
+	cfg.AIPort = 70000
+	if got := cfg.EffectiveAIPort(); got != DefaultAIAPIPort {
+		t.Fatalf("EffectiveAIPort() >65535 = %d, want %d", got, DefaultAIAPIPort)
+	}
+	cfg.AIPort = 29842
+	if got := cfg.EffectiveAIPort(); got != 29842 {
+		t.Fatalf("EffectiveAIPort() valid = %d, want 29842", got)
+	}
+	cfg.AIEnabled = true
+	cfg.AIToken = "tc_0123456789abcdef"
+
+	cloned := cfg.Clone()
+	if !cloned.AIEnabled || cloned.AIPort != 29842 || cloned.AIToken != "tc_0123456789abcdef" {
+		t.Fatalf("Clone() lost AI fields: %+v", cloned)
+	}
+}

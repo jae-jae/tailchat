@@ -28,6 +28,8 @@ const (
 	DefaultPairingPort uint16 = 19841
 	// DefaultDirectPort is the default TCP port for LAN / custom IP direct mTLS connections.
 	DefaultDirectPort = 19840
+	// DefaultAIAPIPort is the default loopback TCP port for desktop local AI integration (REST + MCP).
+	DefaultAIAPIPort = 19842
 )
 
 // DERPMode selects how a node bootstraps and relays Tailcat connections.
@@ -317,6 +319,9 @@ type AppConfig struct {
 	DownloadDir          string            `json:"download_dir"`
 	MinimizeToTray       bool              `json:"minimize_to_tray"`
 	GlobalHotkey         string            `json:"global_hotkey"`
+	AIEnabled            bool              `json:"ai_enabled,omitempty"` // Desktop-only; opt-in local loopback AI server
+	AIPort               int               `json:"ai_port,omitempty"`    // 0 = DefaultAIAPIPort (19842); valid custom range 1024..65535
+	AIToken              string            `json:"ai_token,omitempty"`   // Auto-generated bearer token ("tc_<64-hex>")
 }
 
 // Clone returns a deep copy of AppConfig safe for concurrent access across goroutines.
@@ -343,6 +348,14 @@ func (c AppConfig) EffectiveDirectListenPort() int {
 		return c.DirectListenPort
 	}
 	return DefaultDirectPort
+}
+
+// EffectiveAIPort returns the active loopback TCP port for desktop AI integration.
+func (c AppConfig) EffectiveAIPort() int {
+	if c.AIPort >= 1024 && c.AIPort <= 65535 {
+		return c.AIPort
+	}
+	return DefaultAIAPIPort
 }
 
 // NormalizeDirectAddr validates and canonicalizes a user-configured or peer-announced
