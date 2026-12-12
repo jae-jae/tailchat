@@ -169,35 +169,11 @@ const (
 	DefaultSkillRawURL = "https://raw.githubusercontent.com/jae-jae/tailchat/main/skills/tailchat-send/SKILL.md"
 )
 
-// InstallSkillPrompt builds a concise copy-and-paste prompt that instructs any AI
-// assistant (Claude Code, Codex, Cursor, Antigravity, etc.) to install the official
-// tailchat-send skill directly from GitHub without embedding any secret token.
+// InstallSkillPrompt builds a one-line copy-and-paste prompt that instructs any AI
+// assistant to install the official tailchat-send skill directly from GitHub.
 func InstallSkillPrompt(lang string) string {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh") {
-		return fmt.Sprintf(
-			"请帮我从 GitHub 安装 TailChat 的发送 Skill（`%s`）：\n"+
-				"- 仓库地址：%s\n"+
-				"- Skill 文件：%s\n\n"+
-				"请优先执行 `npx skills add %s --skill %s` 安装（或直接下载上面的 `SKILL.md` 保存到你当前 AI 工具的 `skills/%s/SKILL.md` 目录）。安装完成后告诉我结果即可。",
-			DefaultSkillName,
-			DefaultSkillRepoURL,
-			DefaultSkillRawURL,
-			DefaultSkillRepo,
-			DefaultSkillName,
-			DefaultSkillName,
-		)
+		return "请帮我安装这个 Skill：" + DefaultSkillRawURL
 	}
-
-	return fmt.Sprintf(
-		"Please install the TailChat send skill (`%s`) from GitHub:\n"+
-			"- Repository: %s\n"+
-			"- Skill file: %s\n\n"+
-			"Run `npx skills add %s --skill %s` (or download the `SKILL.md` above into your AI tool's `skills/%s/SKILL.md` directory) and let me know once installed.",
-		DefaultSkillName,
-		DefaultSkillRepoURL,
-		DefaultSkillRawURL,
-		DefaultSkillRepo,
-		DefaultSkillName,
-		DefaultSkillName,
-	)
+	return "Please install this skill: " + DefaultSkillRawURL
 }

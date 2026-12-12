@@ -618,28 +618,12 @@ func TestServerConcurrentRequestsDuringHotReload(t *testing.T) {
 }
 
 func TestInstallSkillPromptLocalizedAndSecretFree(t *testing.T) {
-	zhPrompt := InstallSkillPrompt("zh")
-	for _, want := range []string{
-		"tailchat-send",
-		"https://github.com/jae-jae/tailchat",
-		"https://raw.githubusercontent.com/jae-jae/tailchat/main/skills/tailchat-send/SKILL.md",
-		"npx skills add jae-jae/tailchat --skill tailchat-send",
-	} {
-		if !strings.Contains(zhPrompt, want) {
-			t.Fatalf("zh InstallSkillPrompt missing %q:\n%s", want, zhPrompt)
-		}
+	wantZH := "请帮我安装这个 Skill：" + DefaultSkillRawURL
+	if got := InstallSkillPrompt("zh"); got != wantZH {
+		t.Fatalf("zh InstallSkillPrompt = %q, want %q", got, wantZH)
 	}
-
-	enPrompt := InstallSkillPrompt("en")
-	for _, want := range []string{
-		"Please install the TailChat send skill",
-		"tailchat-send",
-		"https://github.com/jae-jae/tailchat",
-		"https://raw.githubusercontent.com/jae-jae/tailchat/main/skills/tailchat-send/SKILL.md",
-		"npx skills add jae-jae/tailchat --skill tailchat-send",
-	} {
-		if !strings.Contains(enPrompt, want) {
-			t.Fatalf("en InstallSkillPrompt missing %q:\n%s", want, enPrompt)
-		}
+	wantEN := "Please install this skill: " + DefaultSkillRawURL
+	if got := InstallSkillPrompt("en"); got != wantEN {
+		t.Fatalf("en InstallSkillPrompt = %q, want %q", got, wantEN)
 	}
 }

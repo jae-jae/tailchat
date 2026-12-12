@@ -2990,11 +2990,9 @@ func TestDesktopSettingsAITabFlow(t *testing.T) {
 		t.Fatalf("click copy install skill prompt: %v", err)
 	}
 	tt.Frame()
-	if !strings.Contains(copiedText, "tailchat-send") || !strings.Contains(copiedText, "https://github.com/jae-jae/tailchat") || !strings.Contains(copiedText, "npx skills add jae-jae/tailchat --skill tailchat-send") {
-		t.Fatalf("unexpected install skill prompt: %q", copiedText)
-	}
-	if strings.Contains(copiedText, snap.Config.AIToken) {
-		t.Fatalf("install skill prompt must not embed raw bearer token")
+	wantPrompt := "请帮我安装这个 Skill：" + aiapi.DefaultSkillRawURL
+	if copiedText != wantPrompt {
+		t.Fatalf("install skill prompt = %q, want %q", copiedText, wantPrompt)
 	}
 
 	// Copy Token -> must use concealed clipboard flag.
