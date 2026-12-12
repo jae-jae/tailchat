@@ -29,10 +29,13 @@ const (
 	EnvAPIToken = "TAILCHAT_API_TOKEN"
 )
 
-// Sender is the minimal write-only slice of model.AppAPI used by the AI integration server.
+// Sender is the minimal write-only and channel-metadata slice of model.AppAPI
+// used by the AI integration server.
 type Sender interface {
-	SendText(ctx context.Context, text string) (*model.Message, error)
-	SendFile(ctx context.Context, filePath string) (*model.Message, error)
+	Identity() model.LocalIdentity
+	ListChannels() ([]model.Channel, error)
+	SendTextInChannel(ctx context.Context, channelID, text string) (*model.Message, error)
+	SendFileInChannel(ctx context.Context, channelID, filePath string) (*model.Message, error)
 	PeerStatuses() []model.PeerConnStatus
 }
 
@@ -65,20 +68,38 @@ type DiscoveryInfo struct {
 	UpdatedAt int64  `json:"updated_at"`
 }
 
+// ChannelInfo describes a joined TailChat channel exposed via read-only metadata endpoints.
+type ChannelInfo struct {
+	ChannelID   string `json:"channel_id"`
+	Name        string `json:"name"`
+	IsDefault   bool   `json:"is_default"`
+	MemberCount int    `json:"member_count"`
+}
+
+// ChannelsResponse is returned by GET /api/v1/channels.
+type ChannelsResponse struct {
+	OK       bool          `json:"ok"`
+	Channels []ChannelInfo `json:"channels"`
+}
+
 // SendTextRequest is the JSON request body for POST /api/v1/send/text.
 type SendTextRequest struct {
-	Text string `json:"text"`
+	Text    string `json:"text"`
+	Channel string `json:"channel,omitempty"`
 }
 
 // SendFileRequest is the JSON request body for POST /api/v1/send/file.
 type SendFileRequest struct {
-	Path string `json:"path"`
+	Path    string `json:"path"`
+	Channel string `json:"channel,omitempty"`
 }
 
 // SendResult is returned on successful text or file delivery.
 type SendResult struct {
 	OK          bool   `json:"ok"`
 	MsgID       string `json:"msg_id"`
+	ChannelID   string `json:"channel_id,omitempty"`
+	ChannelName string `json:"channel_name,omitempty"`
 	Kind        string `json:"kind"`
 	FileName    string `json:"file_name,omitempty"`
 	FileSize    int64  `json:"file_size,omitempty"`

@@ -19,7 +19,13 @@ import (
 
 func TestClientDiscoveryEnvAndSend(t *testing.T) {
 	dataDir := t.TempDir()
-	sender := &fakeSender{onlinePeers: 3}
+	sender := &fakeSender{
+		onlinePeers: 3,
+		channels: []model.Channel{
+			{ChannelID: model.DefaultChannelID, Name: "", IsDefault: true, Members: []string{"self", "p1"}},
+			{ChannelID: "ch-work", Name: "Work", Members: []string{"self", "p1", "p2"}},
+		},
+	}
 	srv := NewServer(sender, Options{DataDir: dataDir, Version: "1.8.0"})
 	t.Cleanup(func() { _ = srv.Close() })
 
@@ -40,12 +46,28 @@ func TestClientDiscoveryEnvAndSend(t *testing.T) {
 	}
 	client := NewClient(info)
 
+	channels, err := client.ListChannels(context.Background())
+	if err != nil {
+		t.Fatalf("Client.ListChannels: %v", err)
+	}
+	if len(channels) != 2 || channels[1].ChannelID != "ch-work" || channels[1].Name != "Work" {
+		t.Fatalf("unexpected ListChannels result: %+v", channels)
+	}
+
 	res, err := client.SendText(context.Background(), "ping from client")
 	if err != nil {
 		t.Fatalf("Client.SendText: %v", err)
 	}
-	if !res.OK || res.MsgID != "msg-text-1" || res.OnlinePeers != 3 {
+	if !res.OK || res.MsgID != "msg-text-1" || res.ChannelID != "default" || res.OnlinePeers != 3 {
 		t.Fatalf("unexpected SendText result: %+v", res)
+	}
+
+	resCh, err := client.SendTextInChannel(context.Background(), "Work", "ping work channel")
+	if err != nil {
+		t.Fatalf("Client.SendTextInChannel: %v", err)
+	}
+	if !resCh.OK || resCh.ChannelID != "ch-work" || resCh.ChannelName != "Work" {
+		t.Fatalf("unexpected SendTextInChannel result: %+v", resCh)
 	}
 
 	// Relative file path should be resolved to absolute before hitting server.
@@ -61,12 +83,12 @@ func TestClientDiscoveryEnvAndSend(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
 
-	fRes, err := client.SendFile(context.Background(), relName)
+	fRes, err := client.SendFileInChannel(context.Background(), "ch-work", relName)
 	if err != nil {
-		t.Fatalf("Client.SendFile(relative): %v", err)
+		t.Fatalf("Client.SendFileInChannel(relative): %v", err)
 	}
-	if !fRes.OK || fRes.FileName != relName {
-		t.Fatalf("unexpected SendFile result: %+v", fRes)
+	if !fRes.OK || fRes.FileName != relName || fRes.ChannelID != "ch-work" {
+		t.Fatalf("unexpected SendFileInChannel result: %+v", fRes)
 	}
 
 	// Env override should work even when pointing at an empty dataDir without ai-api.json.
@@ -104,15 +126,21 @@ func TestStdioMCPOnlineAndOffline(t *testing.T) {
 	if !strings.Contains(lines[0], `"protocolVersion":"2025-03-26"`) {
 		t.Fatalf("unexpected initialize response: %s", lines[0])
 	}
-	if !strings.Contains(lines[1], `"send_text"`) || !strings.Contains(lines[1], `"send_file"`) {
+	if !strings.Contains(lines[1], `"list_channels"`) || !strings.Contains(lines[1], `"send_text"`) || !strings.Contains(lines[1], `"send_file"`) {
 		t.Fatalf("unexpected tools/list response: %s", lines[1])
 	}
 	if !strings.Contains(lines[2], `"isError":true`) || !strings.Contains(lines[2], "not running") {
 		t.Fatalf("expected offline isError response, got: %s", lines[2])
 	}
 
-	// 2. Online mode: tools/call dynamically discovers running server and succeeds.
-	sender := &fakeSender{onlinePeers: 1}
+	// 2. Online mode: tools/call dynamically discovers running server and succeeds for list_channels + send_text.
+	sender := &fakeSender{
+		onlinePeers: 1,
+		channels: []model.Channel{
+			{ChannelID: model.DefaultChannelID, Name: "", IsDefault: true, Members: []string{"self"}},
+			{ChannelID: "ch-eng", Name: "Engineering", Members: []string{"self"}},
+		},
+	}
 	srv := NewServer(sender, Options{DataDir: dataDir, Version: "1.8.0"})
 	t.Cleanup(func() { _ = srv.Close() })
 	tok, _ := GenerateToken()
@@ -122,12 +150,22 @@ func TestStdioMCPOnlineAndOffline(t *testing.T) {
 	}
 
 	out.Reset()
-	callLine := `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"send_text","arguments":{"text":"online via stdio"}}}` + "\n"
-	if err := ServeStdioMCP(context.Background(), strings.NewReader(callLine), &out, StdioOptions{
+	callLines := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_channels","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"send_text","arguments":{"text":"online via stdio","channel":"Engineering"}}}`,
+	}, "\n") + "\n"
+	if err := ServeStdioMCP(context.Background(), strings.NewReader(callLines), &out, StdioOptions{
 		DataDir: dataDir,
 		Version: "1.8.0",
 	}); err != nil {
 		t.Fatalf("ServeStdioMCP(online): %v", err)
+	}
+	onlineLines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(onlineLines) != 2 {
+		t.Fatalf("expected 2 online stdio responses, got %d: %s", len(onlineLines), out.String())
+	}
+	if !strings.Contains(onlineLines[0], `"ch-eng"`) || strings.Contains(onlineLines[0], `"isError":true`) {
+		t.Fatalf("unexpected stdio list_channels response: %s", onlineLines[0])
 	}
 	var resp struct {
 		ID     int `json:"id"`
@@ -135,11 +173,11 @@ func TestStdioMCPOnlineAndOffline(t *testing.T) {
 			IsError bool `json:"isError"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out.String())), &resp); err != nil {
-		t.Fatalf("unmarshal stdio response: %v (raw=%s)", err, out.String())
+	if err := json.Unmarshal([]byte(onlineLines[1]), &resp); err != nil {
+		t.Fatalf("unmarshal stdio response: %v (raw=%s)", err, onlineLines[1])
 	}
-	if resp.ID != 10 || resp.Result.IsError || len(sender.sentTexts) != 1 || sender.sentTexts[0] != "online via stdio" {
-		t.Fatalf("unexpected online stdio result: resp=%+v sentTexts=%v", resp, sender.sentTexts)
+	if resp.ID != 10 || resp.Result.IsError || len(sender.sentTextLog) != 1 || sender.sentTextLog[0].ChannelID != "ch-eng" || sender.sentTextLog[0].Text != "online via stdio" {
+		t.Fatalf("unexpected online stdio result: resp=%+v sentTextLog=%+v", resp, sender.sentTextLog)
 	}
 }
 

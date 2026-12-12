@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"tailchat/internal/aiapi"
+	"tailchat/internal/model"
 	"tailchat/internal/updater"
 )
 
@@ -31,7 +32,7 @@ func (m *multiStringFlag) Set(val string) error {
 	return nil
 }
 
-// maybeRunCLI dispatches headless CLI subcommands ("send" and "mcp") without starting the GUI.
+// maybeRunCLI dispatches headless CLI subcommands ("send", "channels", and "mcp") without starting the GUI.
 // GUI flags (like -data-dir, -name, or macOS -psn_*) return handled=false so normal app startup proceeds.
 func maybeRunCLI(args []string, stdin io.Reader, stdout, stderr io.Writer, defaultDataDir string) (exitCode int, handled bool) {
 	if len(args) == 0 {
@@ -40,6 +41,8 @@ func maybeRunCLI(args []string, stdin io.Reader, stdout, stderr io.Writer, defau
 	switch args[0] {
 	case "send":
 		return runSendCLI(args[1:], stdin, stdout, stderr, defaultDataDir), true
+	case "channels":
+		return runChannelsCLI(args[1:], stdout, stderr, defaultDataDir), true
 	case "mcp":
 		return runMCPCLI(args[1:], stdin, stdout, stderr, defaultDataDir), true
 	default:
@@ -53,11 +56,14 @@ func runSendCLI(args []string, stdin io.Reader, stdout, stderr io.Writer, defaul
 
 	var (
 		files   multiStringFlag
+		channel string
 		dataDir string
 		asJSON  bool
 	)
 	fs.Var(&files, "file", "local file path to send (repeatable)")
 	fs.Var(&files, "f", "local file path to send (shorthand, repeatable)")
+	fs.StringVar(&channel, "channel", "", "target channel ID or name (defaults to default channel)")
+	fs.StringVar(&channel, "c", "", "target channel ID or name (shorthand)")
 	fs.StringVar(&dataDir, "data-dir", defaultDataDir, "TailChat data directory containing ai-api.json")
 	fs.BoolVar(&asJSON, "json", false, "output JSON result")
 	fs.Usage = func() {
@@ -105,7 +111,7 @@ func runSendCLI(args []string, stdin io.Reader, stdout, stderr io.Writer, defaul
 
 	var results []*aiapi.SendResult
 	if strings.TrimSpace(text) != "" {
-		res, err := client.SendText(ctx, text)
+		res, err := client.SendTextInChannel(ctx, channel, text)
 		if err != nil {
 			fmt.Fprintf(stderr, "tailchat send: %v\n", err)
 			return 1
@@ -113,7 +119,7 @@ func runSendCLI(args []string, stdin io.Reader, stdout, stderr io.Writer, defaul
 		results = append(results, res)
 	}
 	for _, f := range files {
-		res, err := client.SendFile(ctx, f)
+		res, err := client.SendFileInChannel(ctx, channel, f)
 		if err != nil {
 			fmt.Fprintf(stderr, "tailchat send (%s): %v\n", f, err)
 			return 1
@@ -132,11 +138,81 @@ func runSendCLI(args []string, stdin io.Reader, stdout, stderr io.Writer, defaul
 	}
 
 	for _, res := range results {
+		chTag := formatChannelTag(res)
 		if res.Kind == "file" {
-			fmt.Fprintf(stdout, "Sent file %q (%d bytes, msg_id=%s, online_peers=%d)\n", res.FileName, res.FileSize, res.MsgID, res.OnlinePeers)
+			fmt.Fprintf(stdout, "Sent file %q (%d bytes, %smsg_id=%s, online_peers=%d)\n", res.FileName, res.FileSize, chTag, res.MsgID, res.OnlinePeers)
 		} else {
-			fmt.Fprintf(stdout, "Sent text (msg_id=%s, online_peers=%d)\n", res.MsgID, res.OnlinePeers)
+			fmt.Fprintf(stdout, "Sent text (%smsg_id=%s, online_peers=%d)\n", chTag, res.MsgID, res.OnlinePeers)
 		}
+	}
+	return 0
+}
+
+func formatChannelTag(res *aiapi.SendResult) string {
+	if res == nil || res.ChannelID == "" || res.ChannelID == model.DefaultChannelID {
+		return ""
+	}
+	if res.ChannelName != "" && res.ChannelName != res.ChannelID {
+		return fmt.Sprintf("channel=%s (%s), ", res.ChannelName, res.ChannelID)
+	}
+	return fmt.Sprintf("channel=%s, ", res.ChannelID)
+}
+
+func runChannelsCLI(args []string, stdout, stderr io.Writer, defaultDataDir string) int {
+	fs := flag.NewFlagSet("channels", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		dataDir string
+		asJSON  bool
+	)
+	fs.StringVar(&dataDir, "data-dir", defaultDataDir, "TailChat data directory containing ai-api.json")
+	fs.BoolVar(&asJSON, "json", false, "output JSON result")
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "Usage:\n  tailchat channels [flags]\n\nFlags:\n")
+		fs.PrintDefaults()
+	}
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	info, err := aiapi.ResolveEndpoint(dataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "tailchat channels: %v\n", err)
+		return 1
+	}
+	client := aiapi.NewClient(info)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	channels, err := client.ListChannels(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "tailchat channels: %v\n", err)
+		return 1
+	}
+
+	if asJSON {
+		_ = json.NewEncoder(stdout).Encode(aiapi.ChannelsResponse{
+			OK:       true,
+			Channels: channels,
+		})
+		return 0
+	}
+
+	if len(channels) == 0 {
+		fmt.Fprintln(stdout, "No joined channels.")
+		return 0
+	}
+	for _, ch := range channels {
+		tag := ""
+		if ch.IsDefault {
+			tag = " [default]"
+		}
+		fmt.Fprintf(stdout, "%s\t%s\tmembers=%d%s\n", ch.ChannelID, ch.Name, ch.MemberCount, tag)
 	}
 	return 0
 }

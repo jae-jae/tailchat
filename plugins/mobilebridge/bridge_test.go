@@ -15,10 +15,10 @@ import (
 )
 
 type fakeNative struct {
-	mu        sync.Mutex
-	available bool
-	calls     []string
-	handlers  map[string]func([]byte)
+	mu           sync.Mutex
+	available    bool
+	calls        []string
+	handlers     map[string]func([]byte)
 	outbox       []SharePayload
 	scanReply    scanQRCodeReply
 	scanErr      error
@@ -101,55 +101,117 @@ func (f *fakeNative) recordedCalls() []string {
 	return out
 }
 
+type sentTextRecord struct {
+	channelID string
+	text      string
+}
+
+type sentFileRecord struct {
+	channelID string
+	path      string
+}
+
 type stubAppAPI struct {
 	mu        sync.Mutex
+	identity  model.LocalIdentity
+	channels  []model.Channel
 	active    bool
 	transfers []model.TransferTask
 	texts     []string
 	files     []string
+	textLog   []sentTextRecord
+	fileLog   []sentFileRecord
 	subs      []chan model.AppEvent
 }
 
-func (s *stubAppAPI) Start(context.Context) error                              { return nil }
-func (s *stubAppAPI) Close(context.Context) error                              { return nil }
-func (s *stubAppAPI) Identity() model.LocalIdentity                            { return model.LocalIdentity{} }
-func (s *stubAppAPI) Config() model.AppConfig                                  { return model.AppConfig{} }
-func (s *stubAppAPI) UpdateConfig(context.Context, model.AppConfig) error      { return nil }
-func (s *stubAppAPI) UpdateDERP(context.Context, model.DERPConfig) error       { return nil }
-func (s *stubAppAPI) DeleteMessage(context.Context, string) error              { return nil }
-func (s *stubAppAPI) ClearAllMessages(context.Context) error                   { return nil }
-func (s *stubAppAPI) ResolveLocalFile(context.Context, string) (string, error) { return "", nil }
-func (s *stubAppAPI) ListMessages(int, string) ([]model.Message, error)        { return nil, nil }
-func (s *stubAppAPI) SearchMessages(string, int) ([]model.Message, error)      { return nil, nil }
-func (s *stubAppAPI) DownloadFile(context.Context, string) error               { return nil }
-func (s *stubAppAPI) PauseTransfer(string) error                               { return nil }
-func (s *stubAppAPI) CancelTransfer(string) error                              { return nil }
-func (s *stubAppAPI) GetTransfer(string) (*model.TransferTask, error)          { return nil, nil }
-func (s *stubAppAPI) ListDevices(bool) ([]model.Device, error)                 { return nil, nil }
-func (s *stubAppAPI) PeerStatuses() []model.PeerConnStatus                     { return nil }
-func (s *stubAppAPI) CancelPairing() error                                     { return nil }
-func (s *stubAppAPI) JoinWithPairingCode(context.Context, string) error        { return nil }
-func (s *stubAppAPI) RevokeDevice(context.Context, string) error               { return nil }
+var _ model.AppAPI = (*stubAppAPI)(nil)
+
+func (s *stubAppAPI) Start(context.Context) error                         { return nil }
+func (s *stubAppAPI) Close(context.Context) error                         { return nil }
+func (s *stubAppAPI) Identity() model.LocalIdentity                       { return s.identity }
+func (s *stubAppAPI) Config() model.AppConfig                             { return model.AppConfig{} }
+func (s *stubAppAPI) UpdateConfig(context.Context, model.AppConfig) error { return nil }
+func (s *stubAppAPI) UpdateDERP(context.Context, model.DERPConfig) error  { return nil }
+func (s *stubAppAPI) ListChannels() ([]model.Channel, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.channels == nil {
+		return []model.Channel{{ChannelID: model.DefaultChannelID, Name: "General", IsDefault: true}}, nil
+	}
+	out := make([]model.Channel, len(s.channels))
+	for i, ch := range s.channels {
+		out[i] = ch.Clone()
+	}
+	return out, nil
+}
+func (s *stubAppAPI) GetChannel(string) (*model.Channel, error) { return nil, nil }
+func (s *stubAppAPI) CreateChannel(context.Context, string, []string) (*model.Channel, error) {
+	return nil, nil
+}
+func (s *stubAppAPI) RenameChannel(context.Context, string, string) error       { return nil }
+func (s *stubAppAPI) DeleteChannel(context.Context, string) error               { return nil }
+func (s *stubAppAPI) AddChannelMember(context.Context, string, string) error    { return nil }
+func (s *stubAppAPI) RemoveChannelMember(context.Context, string, string) error { return nil }
+func (s *stubAppAPI) DeleteMessage(context.Context, string) error               { return nil }
+func (s *stubAppAPI) ClearAllMessages(context.Context) error                    { return nil }
+func (s *stubAppAPI) ClearChannelMessages(context.Context, string) error        { return nil }
+func (s *stubAppAPI) ResolveLocalFile(context.Context, string) (string, error)  { return "", nil }
+func (s *stubAppAPI) ListMessages(int, string) ([]model.Message, error)         { return nil, nil }
+func (s *stubAppAPI) ListChannelMessages(string, int, string) ([]model.Message, error) {
+	return nil, nil
+}
+func (s *stubAppAPI) SearchMessages(string, int) ([]model.Message, error) { return nil, nil }
+func (s *stubAppAPI) SearchChannelMessages(string, string, int) ([]model.Message, error) {
+	return nil, nil
+}
+func (s *stubAppAPI) DownloadFile(context.Context, string) error        { return nil }
+func (s *stubAppAPI) PauseTransfer(string) error                        { return nil }
+func (s *stubAppAPI) CancelTransfer(string) error                       { return nil }
+func (s *stubAppAPI) GetTransfer(string) (*model.TransferTask, error)   { return nil, nil }
+func (s *stubAppAPI) ListDevices(bool) ([]model.Device, error)          { return nil, nil }
+func (s *stubAppAPI) PeerStatuses() []model.PeerConnStatus              { return nil }
+func (s *stubAppAPI) CancelPairing() error                              { return nil }
+func (s *stubAppAPI) JoinWithPairingCode(context.Context, string) error { return nil }
+func (s *stubAppAPI) RevokeDevice(context.Context, string) error        { return nil }
 func (s *stubAppAPI) CreatePairingCode(context.Context, int) (string, model.PairingToken, error) {
 	return "", model.PairingToken{}, nil
 }
-
-func (s *stubAppAPI) SendText(_ context.Context, text string) (*model.Message, error) {
-	s.mu.Lock()
-	s.texts = append(s.texts, text)
-	s.mu.Unlock()
-	return &model.Message{Kind: model.MessageKindText, TextBody: text}, nil
+func (s *stubAppAPI) CreateChannelPairingCode(context.Context, string, int) (string, model.PairingToken, error) {
+	return "", model.PairingToken{}, nil
 }
 
-func (s *stubAppAPI) SendFile(_ context.Context, path string) (*model.Message, error) {
+func (s *stubAppAPI) SendText(ctx context.Context, text string) (*model.Message, error) {
+	return s.SendTextInChannel(ctx, model.DefaultChannelID, text)
+}
+
+func (s *stubAppAPI) SendTextInChannel(_ context.Context, channelID, text string) (*model.Message, error) {
+	chID := model.NormalizeChannelID(channelID)
+	s.mu.Lock()
+	s.texts = append(s.texts, text)
+	s.textLog = append(s.textLog, sentTextRecord{channelID: chID, text: text})
+	s.mu.Unlock()
+	return &model.Message{Kind: model.MessageKindText, ChannelID: chID, TextBody: text}, nil
+}
+
+func (s *stubAppAPI) SendFile(ctx context.Context, path string) (*model.Message, error) {
+	return s.SendFileInChannel(ctx, model.DefaultChannelID, path)
+}
+
+func (s *stubAppAPI) SendFileInChannel(_ context.Context, channelID, path string) (*model.Message, error) {
+	chID := model.NormalizeChannelID(channelID)
 	s.mu.Lock()
 	s.files = append(s.files, path)
+	s.fileLog = append(s.fileLog, sentFileRecord{channelID: chID, path: path})
 	s.mu.Unlock()
-	return &model.Message{Kind: model.MessageKindFile}, nil
+	return &model.Message{Kind: model.MessageKindFile, ChannelID: chID}, nil
 }
 
 func (s *stubAppAPI) SendBytes(_ context.Context, _, _ string, _ []byte) (*model.Message, error) {
 	return &model.Message{Kind: model.MessageKindFile}, nil
+}
+
+func (s *stubAppAPI) SendBytesInChannel(_ context.Context, channelID, _, _ string, _ []byte) (*model.Message, error) {
+	return &model.Message{Kind: model.MessageKindFile, ChannelID: model.NormalizeChannelID(channelID)}, nil
 }
 
 func (s *stubAppAPI) ListTransfers() ([]model.TransferTask, error) {
@@ -458,5 +520,99 @@ func TestInstallAPK(t *testing.T) {
 	needsPerm, err = installAPKWith(context.Background(), natOK, "/cache/tailchat-1.8.0.apk")
 	if err != nil || needsPerm {
 		t.Fatalf("expected (false, nil), got (%v, %v)", needsPerm, err)
+	}
+}
+
+func TestShareChannelRoutingAndFallback(t *testing.T) {
+	api := &stubAppAPI{
+		identity: model.LocalIdentity{DeviceID: "self-mob"},
+		channels: []model.Channel{
+			{ChannelID: model.DefaultChannelID, Name: "General", IsDefault: true, Members: []string{"self-mob"}},
+			{ChannelID: "ch-work", Name: "Work", Members: []string{"self-mob", "peer-1"}},
+			{ChannelID: "ch-left", Name: "Left", Members: []string{"peer-1"}},
+			{ChannelID: "ch-deleted", Name: "Deleted", Deleted: true, Members: []string{"self-mob"}},
+		},
+	}
+	nat := newFakeNative(true)
+	ctrl := attachWith(context.Background(), api, nat, false)
+	defer ctrl.Close()
+
+	// 1. Explicit payload.ChannelID wins over active channel.
+	ctrl.SetActiveChannel("ch-work")
+	nat.emit("share", SharePayload{
+		ChannelID: model.DefaultChannelID,
+		Text:      "explicit default",
+		Files:     []string{"/tmp/a.txt"},
+	})
+	waitForCondition(t, time.Second, func() bool {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return len(api.textLog) == 1 && len(api.fileLog) == 1
+	}, "expected explicit channel share")
+	if api.textLog[0].channelID != model.DefaultChannelID || api.fileLog[0].channelID != model.DefaultChannelID {
+		t.Fatalf("expected explicit default channel, got text=%+v file=%+v", api.textLog[0], api.fileLog[0])
+	}
+
+	// 2. Empty payload.ChannelID falls back to active channel when joined.
+	nat.emit("share", SharePayload{Text: "to active work"})
+	waitForCondition(t, time.Second, func() bool {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return len(api.textLog) == 2
+	}, "expected active channel share")
+	if api.textLog[1].channelID != "ch-work" {
+		t.Fatalf("expected active channel ch-work, got %+v", api.textLog[1])
+	}
+
+	// 3. Active channel not joined -> falls back to DefaultChannelID.
+	ctrl.SetActiveChannel("ch-left")
+	nat.emit("share", SharePayload{Text: "left fallback"})
+	waitForCondition(t, time.Second, func() bool {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return len(api.textLog) == 3
+	}, "expected non-joined fallback share")
+	if api.textLog[2].channelID != model.DefaultChannelID {
+		t.Fatalf("expected fallback to default for ch-left, got %+v", api.textLog[2])
+	}
+
+	// 4. Active channel deleted -> falls back to DefaultChannelID.
+	ctrl.SetActiveChannel("ch-deleted")
+	nat.emit("share", SharePayload{Text: "deleted fallback"})
+	waitForCondition(t, time.Second, func() bool {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return len(api.textLog) == 4
+	}, "expected deleted fallback share")
+	if api.textLog[3].channelID != model.DefaultChannelID {
+		t.Fatalf("expected fallback to default for ch-deleted, got %+v", api.textLog[3])
+	}
+
+	// 5. OutboxManifest respects ChannelID.
+	dir := t.TempDir()
+	itemDir := filepath.Join(dir, "item-ch")
+	if err := os.MkdirAll(itemDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(itemDir, "note.txt"), []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, _ := json.Marshal(OutboxManifest{
+		ID:        "item-ch",
+		ChannelID: "ch-work",
+		Text:      "outbox channel text",
+		Files:     []string{"note.txt"},
+	})
+	if err := os.WriteFile(filepath.Join(itemDir, "manifest.json"), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := DrainOutboxDir(context.Background(), dir, api)
+	if err != nil || n != 1 {
+		t.Fatalf("DrainOutboxDir: n=%d err=%v", n, err)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if api.textLog[4].channelID != "ch-work" || api.fileLog[1].channelID != "ch-work" {
+		t.Fatalf("expected outbox routed to ch-work, got text=%+v file=%+v", api.textLog[4], api.fileLog[1])
 	}
 }

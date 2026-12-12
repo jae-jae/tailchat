@@ -39,10 +39,11 @@ const (
 // SharePayload represents text and/or local file paths forwarded from Android ACTION_SEND
 // or drained from the iOS App Group outbox.
 type SharePayload struct {
-	ID     string   `json:"id,omitempty"`
-	Text   string   `json:"text,omitempty"`
-	Files  []string `json:"files,omitempty"`
-	Source string   `json:"source,omitempty"`
+	ID        string   `json:"id,omitempty"`
+	ChannelID string   `json:"channel_id,omitempty"`
+	Text      string   `json:"text,omitempty"`
+	Files     []string `json:"files,omitempty"`
+	Source    string   `json:"source,omitempty"`
 }
 
 // ForegroundStatus describes the aggregate active transfer status passed to Android's
@@ -172,12 +173,13 @@ type Controller struct {
 	api    model.AppAPI
 	native nativeTransport
 
-	mu          sync.Mutex
-	fgRunning   bool
-	closed      bool
-	cancel      context.CancelFunc
-	done        chan struct{}
-	unsubs      []func()
+	mu              sync.Mutex
+	fgRunning       bool
+	closed          bool
+	activeChannelID string
+	cancel          context.CancelFunc
+	done            chan struct{}
+	unsubs          []func()
 }
 
 // Attach connects TailChat's AppAPI to the native mobilebridge plugin and app URL/resume hooks.
@@ -307,10 +309,49 @@ func (c *Controller) FlushOutbox(ctx context.Context) error {
 	return nil
 }
 
+// SetActiveChannel records the currently selected UI channel for share payload fallback routing.
+func (c *Controller) SetActiveChannel(channelID string) {
+	c.mu.Lock()
+	c.activeChannelID = strings.TrimSpace(channelID)
+	c.mu.Unlock()
+}
+
+func (c *Controller) activeChannel() string {
+	c.mu.Lock()
+	ch := c.activeChannelID
+	c.mu.Unlock()
+	return ch
+}
+
+func (c *Controller) resolveTargetChannel(payload SharePayload) string {
+	if explicit := strings.TrimSpace(payload.ChannelID); explicit != "" {
+		return explicit
+	}
+	active := c.activeChannel()
+	if active == "" {
+		return model.DefaultChannelID
+	}
+	channels, err := c.api.ListChannels()
+	if err != nil {
+		return model.DefaultChannelID
+	}
+	selfID := strings.TrimSpace(c.api.Identity().DeviceID)
+	for _, ch := range channels {
+		if ch.Deleted || ch.ChannelID != active {
+			continue
+		}
+		if selfID == "" || ch.HasMember(selfID) {
+			return ch.ChannelID
+		}
+	}
+	return model.DefaultChannelID
+}
+
 func (c *Controller) ingestPayload(ctx context.Context, payload SharePayload) {
+	channelID := c.resolveTargetChannel(payload)
 	if text := strings.TrimSpace(payload.Text); text != "" {
-		if _, err := c.api.SendText(ctx, text); err != nil {
-			log.Printf("mobilebridge: SendText failed: %v", err)
+		if _, err := c.api.SendTextInChannel(ctx, channelID, text); err != nil {
+			log.Printf("mobilebridge: SendTextInChannel(%q) failed: %v", channelID, err)
 		}
 	}
 	for _, f := range payload.Files {
@@ -318,8 +359,8 @@ func (c *Controller) ingestPayload(ctx context.Context, payload SharePayload) {
 		if clean == "" {
 			continue
 		}
-		if _, err := c.api.SendFile(ctx, clean); err != nil {
-			log.Printf("mobilebridge: SendFile(%q) failed: %v", clean, err)
+		if _, err := c.api.SendFileInChannel(ctx, channelID, clean); err != nil {
+			log.Printf("mobilebridge: SendFileInChannel(%q, %q) failed: %v", channelID, clean, err)
 		}
 	}
 }
@@ -398,6 +439,7 @@ func (c *Controller) computeStatus() ForegroundStatus {
 // OutboxManifest is the JSON schema written by iOS ShareExtension into outbox/<uuid>/manifest.json.
 type OutboxManifest struct {
 	ID        string   `json:"id"`
+	ChannelID string   `json:"channel_id,omitempty"`
 	Text      string   `json:"text,omitempty"`
 	Files     []string `json:"files,omitempty"` // Relative filenames inside outbox/<uuid>/
 	CreatedAt int64    `json:"created_at"`
@@ -429,9 +471,10 @@ func DrainOutboxDir(ctx context.Context, outboxDir string, api model.AppAPI) (in
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
 		}
+		targetCh := model.NormalizeChannelID(m.ChannelID)
 		var sendErr error
 		if txt := strings.TrimSpace(m.Text); txt != "" {
-			if _, err := api.SendText(ctx, txt); err != nil {
+			if _, err := api.SendTextInChannel(ctx, targetCh, txt); err != nil {
 				sendErr = err
 			}
 		}
@@ -441,7 +484,7 @@ func DrainOutboxDir(ctx context.Context, outboxDir string, api model.AppAPI) (in
 				continue
 			}
 			fullPath := filepath.Join(itemDir, cleanRel)
-			if _, err := api.SendFile(ctx, fullPath); err != nil {
+			if _, err := api.SendFileInChannel(ctx, targetCh, fullPath); err != nil {
 				sendErr = err
 			}
 		}

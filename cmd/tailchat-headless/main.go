@@ -39,6 +39,8 @@ func main() {
 		joinCode       = flag.String("join", "", "pairing code (tailchat-pair://...) to join an existing device group")
 		pairMode       = flag.Bool("pair", false, "generate and print a one-time pairing code on startup")
 		pairTTL        = flag.Int("pair-ttl", 300, "pairing code TTL in seconds when -pair is enabled")
+		pairChannel    = flag.String("pair-channel", "", "optional channel ID or name to auto-join when -pair is enabled")
+		channelFilter  = flag.String("channel", "", "optional comma-separated channel IDs or names to filter logged message events")
 		derpHost       = flag.String("derp-host", "", "custom self-hosted DERP hostname (switches DERP mode to custom_region)")
 		derpMapURL     = flag.String("derp-map-url", "", "custom DERPMap JSON URL (switches DERP mode to custom_map_url)")
 		autoDownloadMB = flag.Int64("auto-download-mb", 100, "auto-download file threshold in MiB (0 disables auto-download)")
@@ -151,16 +153,43 @@ func main() {
 		log.Printf("joined group %s successfully", svc.Identity().GroupID)
 	}
 
+	joined, err := joinedChannels(svc)
+	if err != nil {
+		log.Printf("warning: list channels failed: %v", err)
+	} else {
+		log.Printf("joined channels (%d): %s", len(joined), formatChannelList(joined))
+	}
+
+	filter := newChannelFilter(*channelFilter, svc)
+
 	if *pairMode {
-		pairCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		code, tok, err := svc.CreatePairingCode(pairCtx, *pairTTL)
-		cancel()
-		if err != nil {
+		var (
+			code     string
+			tok      model.PairingToken
+			pairErr  error
+			chanNote string
+		)
+		if target := strings.TrimSpace(*pairChannel); target != "" {
+			ch, resolveErr := resolveHeadlessChannel(joined, target)
+			if resolveErr != nil {
+				shutdownGracefully(svc)
+				log.Fatalf("resolve -pair-channel %q failed: %v", target, resolveErr)
+			}
+			pairCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			code, tok, pairErr = svc.CreateChannelPairingCode(pairCtx, ch.ChannelID, *pairTTL)
+			cancel()
+			chanNote = fmt.Sprintf(" for channel %s (%s)", channelDisplayName(ch), ch.ChannelID)
+		} else {
+			pairCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			code, tok, pairErr = svc.CreatePairingCode(pairCtx, *pairTTL)
+			cancel()
+		}
+		if pairErr != nil {
 			shutdownGracefully(svc)
-			log.Fatalf("create pairing code failed: %v", err)
+			log.Fatalf("create pairing code failed: %v", pairErr)
 		}
 		expiresAt := time.UnixMilli(tok.ExpiresAt).Format(time.RFC3339)
-		fmt.Printf("\n=== Tailchat Pairing Code (expires %s) ===\n%s\n====================================================\n\n", expiresAt, code)
+		fmt.Printf("\n=== Tailchat Pairing Code%s (expires %s) ===\n%s\n====================================================\n\n", chanNote, expiresAt, code)
 	}
 
 	evCh, unsub := svc.Subscribe()
@@ -184,7 +213,7 @@ func main() {
 			if !ok {
 				return
 			}
-			logAppEvent(ev)
+			logAppEvent(ev, svc, filter)
 		}
 	}
 }
@@ -197,20 +226,171 @@ func shutdownGracefully(svc *syncproto.Service) {
 	}
 }
 
-func logAppEvent(ev model.AppEvent) {
+func channelDisplayName(ch model.Channel) string {
+	if name := strings.TrimSpace(ch.Name); name != "" {
+		return name
+	}
+	if ch.IsDefault || ch.ChannelID == model.DefaultChannelID {
+		return "General"
+	}
+	return ch.ChannelID
+}
+
+func joinedChannels(api model.AppAPI) ([]model.Channel, error) {
+	all, err := api.ListChannels()
+	if err != nil {
+		return nil, err
+	}
+	selfID := strings.TrimSpace(api.Identity().DeviceID)
+	out := make([]model.Channel, 0, len(all))
+	for _, ch := range all {
+		if ch.Deleted {
+			continue
+		}
+		if selfID != "" && !ch.HasMember(selfID) {
+			continue
+		}
+		out = append(out, ch)
+	}
+	return out, nil
+}
+
+func formatChannelList(channels []model.Channel) string {
+	if len(channels) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(channels))
+	for _, ch := range channels {
+		parts = append(parts, fmt.Sprintf("%s (id=%s, members=%d)", channelDisplayName(ch), ch.ChannelID, len(ch.Members)))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func resolveHeadlessChannel(channels []model.Channel, raw string) (model.Channel, error) {
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		for _, ch := range channels {
+			if ch.IsDefault || ch.ChannelID == model.DefaultChannelID {
+				return ch, nil
+			}
+		}
+		return model.Channel{ChannelID: model.DefaultChannelID, Name: "General", IsDefault: true}, nil
+	}
+	for _, ch := range channels {
+		if ch.ChannelID == q {
+			return ch, nil
+		}
+	}
+	lowerQ := strings.ToLower(q)
+	isDefaultAlias := lowerQ == "default" || lowerQ == "general" || lowerQ == "默认频道"
+	var matches []model.Channel
+	for _, ch := range channels {
+		nameMatch := strings.TrimSpace(ch.Name) != "" && strings.EqualFold(strings.TrimSpace(ch.Name), q)
+		defaultMatch := isDefaultAlias && (ch.IsDefault || ch.ChannelID == model.DefaultChannelID)
+		if nameMatch || defaultMatch {
+			matches = append(matches, ch)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return model.Channel{}, fmt.Errorf("ambiguous channel %q; available: %s", q, formatChannelList(channels))
+	}
+	return model.Channel{}, fmt.Errorf("channel %q not found; available: %s", q, formatChannelList(channels))
+}
+
+type channelFilterMatcher struct {
+	tokens     []string
+	api        model.AppAPI
+	allowedIDs map[string]bool
+}
+
+func newChannelFilter(raw string, api model.AppAPI) *channelFilterMatcher {
+	var tokens []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			tokens = append(tokens, trimmed)
+		}
+	}
+	m := &channelFilterMatcher{
+		tokens: tokens,
+		api:    api,
+	}
+	m.refresh()
+	return m
+}
+
+func (m *channelFilterMatcher) refresh() {
+	if len(m.tokens) == 0 {
+		m.allowedIDs = nil
+		return
+	}
+	allowed := make(map[string]bool, len(m.tokens))
+	channels, err := joinedChannels(m.api)
+	for _, tok := range m.tokens {
+		if err == nil {
+			if ch, resolveErr := resolveHeadlessChannel(channels, tok); resolveErr == nil {
+				allowed[ch.ChannelID] = true
+				continue
+			}
+		}
+		lower := strings.ToLower(tok)
+		if lower == "default" || lower == "general" || lower == "默认频道" {
+			allowed[model.DefaultChannelID] = true
+		} else {
+			allowed[tok] = true
+		}
+	}
+	m.allowedIDs = allowed
+}
+
+func (m *channelFilterMatcher) matches(channelID string) bool {
+	if m == nil || len(m.tokens) == 0 {
+		return true
+	}
+	return m.allowedIDs[model.NormalizeChannelID(channelID)]
+}
+
+func eventChannelID(ev model.AppEvent) string {
+	if strings.TrimSpace(ev.ChannelID) != "" {
+		return model.NormalizeChannelID(ev.ChannelID)
+	}
+	if ev.Message != nil {
+		return model.NormalizeChannelID(ev.Message.ChannelID)
+	}
+	return model.DefaultChannelID
+}
+
+func logAppEvent(ev model.AppEvent, api model.AppAPI, filter *channelFilterMatcher) {
 	switch ev.Type {
 	case model.EventMessageAdded:
 		if ev.Message != nil {
+			chID := eventChannelID(ev)
+			if !filter.matches(chID) {
+				return
+			}
 			if ev.Message.Kind == model.MessageKindFile && ev.Message.File != nil {
-				log.Printf("[msg] %s sent file %q (%d bytes, hash=%s)",
-					ev.Message.AuthorName, ev.Message.File.FileName, ev.Message.File.FileSize, ev.Message.BlobHash)
+				log.Printf("[msg][%s] %s sent file %q (%d bytes, hash=%s)",
+					chID, ev.Message.AuthorName, ev.Message.File.FileName, ev.Message.File.FileSize, ev.Message.BlobHash)
 			} else {
-				log.Printf("[msg] %s: %s", ev.Message.AuthorName, ev.Message.TextBody)
+				log.Printf("[msg][%s] %s: %s", chID, ev.Message.AuthorName, ev.Message.TextBody)
 			}
 		}
 	case model.EventMessageDeleted:
 		if ev.Message != nil {
-			log.Printf("[msg] %s deleted message %s", ev.Message.AuthorName, ev.Message.TargetMsgID)
+			chID := eventChannelID(ev)
+			if !filter.matches(chID) {
+				return
+			}
+			log.Printf("[msg][%s] %s deleted message %s", chID, ev.Message.AuthorName, ev.Message.TargetMsgID)
+		}
+	case model.EventChannelsUpdated:
+		filter.refresh()
+		if joined, err := joinedChannels(api); err == nil {
+			log.Printf("[channel] channel list updated (%d): %s", len(joined), formatChannelList(joined))
+		} else {
+			log.Printf("[channel] channel list updated")
 		}
 	case model.EventTransferUpdated:
 		if ev.Transfer != nil && (ev.Transfer.State == model.TransferDone || ev.Transfer.State == model.TransferFailed) {

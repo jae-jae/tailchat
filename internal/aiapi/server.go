@@ -294,6 +294,7 @@ func (s *Server) writeCurrentDiscovery(st Status) error {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", s.withHostOriginGuard(s.handleHealth))
+	mux.HandleFunc("/api/v1/channels", s.withHostOriginGuard(s.withBearerAuth(s.handleChannels)))
 	mux.HandleFunc("/api/v1/send/text", s.withHostOriginGuard(s.withBearerAuth(s.handleSendText)))
 	mux.HandleFunc("/api/v1/send/file", s.withHostOriginGuard(s.withBearerAuth(s.handleSendFile)))
 	mux.HandleFunc("/mcp", s.withHostOriginGuard(s.withBearerAuth(s.handleMCP)))
@@ -373,6 +374,20 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleChannels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	res, status, err := s.doListChannels()
+	if err != nil {
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleSendText(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -384,7 +399,7 @@ func (s *Server) handleSendText(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
-	res, status, err := s.doSendText(r.Context(), req.Text)
+	res, status, err := s.doSendText(r.Context(), req.Text, req.Channel)
 	if err != nil {
 		writeJSONError(w, status, err.Error())
 		return
@@ -403,7 +418,7 @@ func (s *Server) handleSendFile(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
-	res, status, err := s.doSendFile(r.Context(), req.Path)
+	res, status, err := s.doSendFile(r.Context(), req.Path, req.Channel)
 	if err != nil {
 		writeJSONError(w, status, err.Error())
 		return
@@ -411,7 +426,119 @@ func (s *Server) handleSendFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) doSendText(ctx context.Context, text string) (*SendResult, int, error) {
+func channelDisplayName(ch model.Channel) string {
+	name := strings.TrimSpace(ch.Name)
+	if name != "" {
+		return name
+	}
+	if ch.IsDefault || ch.ChannelID == model.DefaultChannelID {
+		return "General"
+	}
+	return ch.ChannelID
+}
+
+func (s *Server) joinedChannels() ([]model.Channel, int, error) {
+	if s.sender == nil {
+		return nil, http.StatusInternalServerError, errors.New("tailchat service unavailable")
+	}
+	all, err := s.sender.ListChannels()
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
+	selfID := strings.TrimSpace(s.sender.Identity().DeviceID)
+	joined := make([]model.Channel, 0, len(all))
+	for _, ch := range all {
+		if ch.Deleted {
+			continue
+		}
+		if selfID != "" && !ch.HasMember(selfID) {
+			continue
+		}
+		joined = append(joined, ch)
+	}
+	return joined, http.StatusOK, nil
+}
+
+func formatAvailableChannels(channels []model.Channel) string {
+	if len(channels) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(channels))
+	for _, ch := range channels {
+		parts = append(parts, fmt.Sprintf("%s (id=%s)", channelDisplayName(ch), ch.ChannelID))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (s *Server) resolveChannel(raw string) (model.Channel, int, error) {
+	joined, status, err := s.joinedChannels()
+	if err != nil {
+		return model.Channel{}, status, err
+	}
+
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		for _, ch := range joined {
+			if ch.IsDefault || ch.ChannelID == model.DefaultChannelID {
+				return ch, http.StatusOK, nil
+			}
+		}
+		return model.Channel{
+			ChannelID: model.DefaultChannelID,
+			Name:      "General",
+			IsDefault: true,
+		}, http.StatusOK, nil
+	}
+
+	// Exact match by ChannelID first.
+	for _, ch := range joined {
+		if ch.ChannelID == q {
+			return ch, http.StatusOK, nil
+		}
+	}
+
+	// Case-insensitive match by Name (plus well-known default channel aliases).
+	lowerQ := strings.ToLower(q)
+	isDefaultAlias := lowerQ == "default" || lowerQ == "general" || lowerQ == "默认频道"
+	var matches []model.Channel
+	for _, ch := range joined {
+		nameMatch := strings.TrimSpace(ch.Name) != "" && strings.EqualFold(strings.TrimSpace(ch.Name), q)
+		defaultMatch := isDefaultAlias && (ch.IsDefault || ch.ChannelID == model.DefaultChannelID)
+		if nameMatch || defaultMatch {
+			matches = append(matches, ch)
+		}
+	}
+
+	if len(matches) == 1 {
+		return matches[0], http.StatusOK, nil
+	}
+	if len(matches) > 1 {
+		return model.Channel{}, http.StatusBadRequest, fmt.Errorf("ambiguous channel %q (%d matches); available channels: %s", q, len(matches), formatAvailableChannels(joined))
+	}
+	return model.Channel{}, http.StatusNotFound, fmt.Errorf("channel %q not found; available channels: %s", q, formatAvailableChannels(joined))
+}
+
+func (s *Server) doListChannels() (*ChannelsResponse, int, error) {
+	joined, status, err := s.joinedChannels()
+	if err != nil {
+		return nil, status, err
+	}
+	infos := make([]ChannelInfo, 0, len(joined))
+	for _, ch := range joined {
+		infos = append(infos, ChannelInfo{
+			ChannelID:   ch.ChannelID,
+			Name:        channelDisplayName(ch),
+			IsDefault:   ch.IsDefault || ch.ChannelID == model.DefaultChannelID,
+			MemberCount: len(ch.Members),
+		})
+	}
+	return &ChannelsResponse{
+		OK:       true,
+		Channels: infos,
+	}, http.StatusOK, nil
+}
+
+func (s *Server) doSendText(ctx context.Context, text, channel string) (*SendResult, int, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, http.StatusBadRequest, errors.New("text must not be empty")
 	}
@@ -424,13 +551,23 @@ func (s *Server) doSendText(ctx context.Context, text string) (*SendResult, int,
 	if s.sender == nil {
 		return nil, http.StatusInternalServerError, errors.New("tailchat service unavailable")
 	}
-	msg, err := s.sender.SendText(ctx, text)
+	ch, status, err := s.resolveChannel(channel)
+	if err != nil {
+		return nil, status, err
+	}
+	msg, err := s.sender.SendTextInChannel(ctx, ch.ChannelID, text)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
+	}
+	chID := strings.TrimSpace(msg.ChannelID)
+	if chID == "" {
+		chID = model.NormalizeChannelID(ch.ChannelID)
 	}
 	return &SendResult{
 		OK:          true,
 		MsgID:       msg.MsgID,
+		ChannelID:   chID,
+		ChannelName: channelDisplayName(ch),
 		Kind:        string(msg.Kind),
 		AuthorName:  msg.AuthorName,
 		CreatedAt:   msg.CreatedAt,
@@ -438,7 +575,7 @@ func (s *Server) doSendText(ctx context.Context, text string) (*SendResult, int,
 	}, http.StatusOK, nil
 }
 
-func (s *Server) doSendFile(ctx context.Context, rawPath string) (*SendResult, int, error) {
+func (s *Server) doSendFile(ctx context.Context, rawPath, channel string) (*SendResult, int, error) {
 	p := strings.TrimSpace(rawPath)
 	if p == "" {
 		return nil, http.StatusBadRequest, errors.New("path must not be empty")
@@ -465,13 +602,23 @@ func (s *Server) doSendFile(ctx context.Context, rawPath string) (*SendResult, i
 	if s.sender == nil {
 		return nil, http.StatusInternalServerError, errors.New("tailchat service unavailable")
 	}
-	msg, err := s.sender.SendFile(ctx, p)
+	ch, status, err := s.resolveChannel(channel)
+	if err != nil {
+		return nil, status, err
+	}
+	msg, err := s.sender.SendFileInChannel(ctx, ch.ChannelID, p)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
+	}
+	chID := strings.TrimSpace(msg.ChannelID)
+	if chID == "" {
+		chID = model.NormalizeChannelID(ch.ChannelID)
 	}
 	res := &SendResult{
 		OK:          true,
 		MsgID:       msg.MsgID,
+		ChannelID:   chID,
+		ChannelName: channelDisplayName(ch),
 		Kind:        string(msg.Kind),
 		BlobHash:    msg.BlobHash,
 		AuthorName:  msg.AuthorName,

@@ -19,24 +19,71 @@ import (
 	"tailchat/internal/model"
 )
 
-type fakeSender struct {
-	mu           sync.Mutex
-	sentTexts    []string
-	sentFiles    []string
-	onlinePeers  int
-	sendTextErr  error
-	sendFileErr  error
+type fakeSentText struct {
+	ChannelID string
+	Text      string
 }
 
-func (f *fakeSender) SendText(ctx context.Context, text string) (*model.Message, error) {
+type fakeSentFile struct {
+	ChannelID string
+	Path      string
+}
+
+type fakeSender struct {
+	mu          sync.Mutex
+	identity    model.LocalIdentity
+	channels    []model.Channel
+	sentTexts   []string
+	sentFiles   []string
+	sentTextLog []fakeSentText
+	sentFileLog []fakeSentFile
+	onlinePeers int
+	sendTextErr error
+	sendFileErr error
+	listChanErr error
+}
+
+func (f *fakeSender) Identity() model.LocalIdentity {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.identity
+}
+
+func (f *fakeSender) ListChannels() ([]model.Channel, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listChanErr != nil {
+		return nil, f.listChanErr
+	}
+	if f.channels == nil {
+		return []model.Channel{
+			{
+				ChannelID: model.DefaultChannelID,
+				Name:      "",
+				IsDefault: true,
+				Members:   []string{"self-dev", "peer-0"},
+			},
+		}, nil
+	}
+	out := make([]model.Channel, len(f.channels))
+	for i, ch := range f.channels {
+		out[i] = ch.Clone()
+	}
+	return out, nil
+}
+
+func (f *fakeSender) SendTextInChannel(ctx context.Context, channelID, text string) (*model.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.sendTextErr != nil {
 		return nil, f.sendTextErr
 	}
+	chID := model.NormalizeChannelID(channelID)
 	f.sentTexts = append(f.sentTexts, text)
+	f.sentTextLog = append(f.sentTextLog, fakeSentText{ChannelID: chID, Text: text})
 	return &model.Message{
 		MsgID:      fmt.Sprintf("msg-text-%d", len(f.sentTexts)),
+		ChannelID:  chID,
 		AuthorName: "TestMac",
 		Kind:       model.MessageKindText,
 		TextBody:   text,
@@ -44,7 +91,7 @@ func (f *fakeSender) SendText(ctx context.Context, text string) (*model.Message,
 	}, nil
 }
 
-func (f *fakeSender) SendFile(ctx context.Context, filePath string) (*model.Message, error) {
+func (f *fakeSender) SendFileInChannel(ctx context.Context, channelID, filePath string) (*model.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.sendFileErr != nil {
@@ -54,9 +101,12 @@ func (f *fakeSender) SendFile(ctx context.Context, filePath string) (*model.Mess
 	if err != nil {
 		return nil, err
 	}
+	chID := model.NormalizeChannelID(channelID)
 	f.sentFiles = append(f.sentFiles, filePath)
+	f.sentFileLog = append(f.sentFileLog, fakeSentFile{ChannelID: chID, Path: filePath})
 	return &model.Message{
 		MsgID:      fmt.Sprintf("msg-file-%d", len(f.sentFiles)),
+		ChannelID:  chID,
 		AuthorName: "TestMac",
 		Kind:       model.MessageKindFile,
 		BlobHash:   "blake3-deadbeef",
@@ -326,7 +376,7 @@ func TestServerStreamableHTTPMCP(t *testing.T) {
 		t.Fatalf("notification status = %d, want 202", resp.StatusCode)
 	}
 
-	// 3. tools/list -> strictly send_text and send_file only
+	// 3. tools/list -> strictly list_channels, send_text, and send_file only
 	resp, raw = postMCP(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("tools/list status = %d body=%s", resp.StatusCode, string(raw))
@@ -334,15 +384,33 @@ func TestServerStreamableHTTPMCP(t *testing.T) {
 	var listResp struct {
 		Result struct {
 			Tools []struct {
-				Name string `json:"name"`
+				Name        string `json:"name"`
+				InputSchema struct {
+					Properties map[string]any `json:"properties"`
+				} `json:"inputSchema"`
 			} `json:"tools"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &listResp); err != nil {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 2 || listResp.Result.Tools[0].Name != "send_text" || listResp.Result.Tools[1].Name != "send_file" {
+	if len(listResp.Result.Tools) != 3 ||
+		listResp.Result.Tools[0].Name != "list_channels" ||
+		listResp.Result.Tools[1].Name != "send_text" ||
+		listResp.Result.Tools[2].Name != "send_file" {
 		t.Fatalf("unexpected tools list: %+v", listResp.Result.Tools)
+	}
+	if _, ok := listResp.Result.Tools[1].InputSchema.Properties["channel"]; !ok {
+		t.Fatalf("send_text missing optional channel schema property")
+	}
+	if _, ok := listResp.Result.Tools[2].InputSchema.Properties["channel"]; !ok {
+		t.Fatalf("send_file missing optional channel schema property")
+	}
+
+	// 3b. tools/call list_channels
+	resp, raw = postMCP(`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"list_channels","arguments":{}}}`)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"default"`) || strings.Contains(string(raw), `"isError":true`) {
+		t.Fatalf("tools/call list_channels unexpected: status=%d body=%s", resp.StatusCode, string(raw))
 	}
 
 	// 4. tools/call send_text
@@ -625,5 +693,142 @@ func TestInstallSkillPromptLocalizedAndSecretFree(t *testing.T) {
 	wantEN := "Please install this skill: " + DefaultSkillRawURL
 	if got := InstallSkillPrompt("en"); got != wantEN {
 		t.Fatalf("en InstallSkillPrompt = %q, want %q", got, wantEN)
+	}
+}
+
+func TestServerChannelsAndChannelResolution(t *testing.T) {
+	dataDir := t.TempDir()
+	sender := &fakeSender{
+		identity:    model.LocalIdentity{DeviceID: "self-dev"},
+		onlinePeers: 1,
+		channels: []model.Channel{
+			{ChannelID: model.DefaultChannelID, Name: "", IsDefault: true, Members: []string{"self-dev", "peer-0"}},
+			{ChannelID: "ch-work", Name: "Work", Members: []string{"self-dev", "peer-0", "peer-1"}},
+			{ChannelID: "ch-other", Name: "Secret", Members: []string{"peer-0"}},
+			{ChannelID: "ch-del", Name: "DeletedRoom", Deleted: true, Members: []string{"self-dev"}},
+			{ChannelID: "ch-dup-1", Name: "Ops", Members: []string{"self-dev"}},
+			{ChannelID: "ch-dup-2", Name: "ops", Members: []string{"self-dev"}},
+		},
+	}
+	srv := NewServer(sender, Options{DataDir: dataDir, Version: "1.10.0-test"})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	tok, _ := GenerateToken()
+	port := pickFreePort(t)
+	if err := srv.ApplyConfig(model.AppConfig{AIEnabled: true, AIPort: port, AIToken: tok}); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
+	}
+	st := srv.Status()
+	httpClient := &http.Client{Timeout: 3 * time.Second}
+
+	// 1. GET /api/v1/channels requires Bearer auth & host/origin checks.
+	resp, err := httpClient.Get(st.URL + "/api/v1/channels")
+	if err != nil {
+		t.Fatalf("GET channels no auth: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET channels no auth status = %d, want 401", resp.StatusCode)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, st.URL+"/api/v1/channels", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Origin", "https://evil.example")
+	resp, err = httpClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET channels Origin: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET channels Origin status = %d, want 403", resp.StatusCode)
+	}
+
+	// 2. Valid GET /api/v1/channels returns only non-deleted joined channels.
+	req, _ = http.NewRequest(http.MethodGet, st.URL+"/api/v1/channels", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err = httpClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET channels: %v", err)
+	}
+	var chResp ChannelsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&chResp); err != nil {
+		t.Fatalf("decode channels: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !chResp.OK || len(chResp.Channels) != 4 {
+		t.Fatalf("unexpected channels response: status=%d body=%+v", resp.StatusCode, chResp)
+	}
+	if chResp.Channels[0].ChannelID != "default" || chResp.Channels[0].Name != "General" || !chResp.Channels[0].IsDefault || chResp.Channels[0].MemberCount != 2 {
+		t.Fatalf("unexpected default channel info: %+v", chResp.Channels[0])
+	}
+	if chResp.Channels[1].ChannelID != "ch-work" || chResp.Channels[1].Name != "Work" || chResp.Channels[1].IsDefault || chResp.Channels[1].MemberCount != 3 {
+		t.Fatalf("unexpected work channel info: %+v", chResp.Channels[1])
+	}
+
+	postText := func(channel string) (int, SendResult, ErrorResponse) {
+		t.Helper()
+		raw, _ := json.Marshal(SendTextRequest{Text: "hello", Channel: channel})
+		r, _ := http.NewRequest(http.MethodPost, st.URL+"/api/v1/send/text", bytes.NewReader(raw))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("Content-Type", "application/json")
+		rsp, err := httpClient.Do(r)
+		if err != nil {
+			t.Fatalf("POST send/text: %v", err)
+		}
+		defer rsp.Body.Close()
+		b, _ := io.ReadAll(rsp.Body)
+		var okRes SendResult
+		var errRes ErrorResponse
+		_ = json.Unmarshal(b, &okRes)
+		_ = json.Unmarshal(b, &errRes)
+		return rsp.StatusCode, okRes, errRes
+	}
+
+	// 3. Resolution: empty, default aliases, exact ID, case-insensitive name.
+	if code, res, _ := postText(""); code != http.StatusOK || res.ChannelID != "default" || res.ChannelName != "General" {
+		t.Fatalf("empty channel: code=%d res=%+v", code, res)
+	}
+	if code, res, _ := postText("默认频道"); code != http.StatusOK || res.ChannelID != "default" {
+		t.Fatalf("zh alias channel: code=%d res=%+v", code, res)
+	}
+	if code, res, _ := postText("general"); code != http.StatusOK || res.ChannelID != "default" {
+		t.Fatalf("general alias channel: code=%d res=%+v", code, res)
+	}
+	if code, res, _ := postText("work"); code != http.StatusOK || res.ChannelID != "ch-work" || res.ChannelName != "Work" {
+		t.Fatalf("case-insensitive name: code=%d res=%+v", code, res)
+	}
+	if code, res, _ := postText("ch-dup-2"); code != http.StatusOK || res.ChannelID != "ch-dup-2" || res.ChannelName != "ops" {
+		t.Fatalf("exact ID disambiguates: code=%d res=%+v", code, res)
+	}
+
+	// 4. Ambiguous name -> 400 with available channels.
+	if code, _, errRes := postText("OPS"); code != http.StatusBadRequest || !strings.Contains(errRes.Error, "ambiguous") || !strings.Contains(errRes.Error, "ch-work") {
+		t.Fatalf("ambiguous channel: code=%d err=%+v", code, errRes)
+	}
+
+	// 5. Unknown or non-joined channel -> 404 with available channels (without leaking Secret/DeletedRoom).
+	if code, _, errRes := postText("Secret"); code != http.StatusNotFound || !strings.Contains(errRes.Error, "not found") || !strings.Contains(errRes.Error, "Work") || strings.Contains(errRes.Error, "DeletedRoom") {
+		t.Fatalf("unknown/non-joined channel: code=%d err=%+v", code, errRes)
+	}
+
+	// 6. SendFile with channel parameter.
+	sampleFile := filepath.Join(t.TempDir(), "design.md")
+	_ = os.WriteFile(sampleFile, []byte("# spec"), 0o644)
+	fBody, _ := json.Marshal(SendFileRequest{Path: sampleFile, Channel: "Work"})
+	req, _ = http.NewRequest(http.MethodPost, st.URL+"/api/v1/send/file", bytes.NewReader(fBody))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = httpClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST send/file with channel: %v", err)
+	}
+	var fRes SendResult
+	_ = json.NewDecoder(resp.Body).Decode(&fRes)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || fRes.ChannelID != "ch-work" || fRes.ChannelName != "Work" {
+		t.Fatalf("send/file with channel unexpected: status=%d res=%+v", resp.StatusCode, fRes)
+	}
+	if len(sender.sentFileLog) != 1 || sender.sentFileLog[0].ChannelID != "ch-work" {
+		t.Fatalf("expected file routed to ch-work, got %+v", sender.sentFileLog)
 	}
 }

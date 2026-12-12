@@ -51,18 +51,31 @@ type mcpCallToolResult struct {
 	IsError           bool             `json:"isError,omitempty"`
 }
 
-// MCPTools returns the send-only MCP tool definitions exposed by TailChat Desktop.
+// MCPTools returns the send-only + channel-metadata MCP tool definitions exposed by TailChat Desktop.
 func MCPTools() []mcpToolSpec {
 	return []mcpToolSpec{
 		{
+			Name:        "list_channels",
+			Description: "List the TailChat channels this device belongs to (read-only channel metadata; does not expose message history).",
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{},
+				"additionalProperties": false,
+			},
+		},
+		{
 			Name:        "send_text",
-			Description: "Send a text message into TailChat and sync it immediately to the user's paired devices (e.g. iPhone, Android, other desktops).",
+			Description: "Send a text message into TailChat and sync it immediately to the channel's paired devices (e.g. iPhone, Android, other desktops).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"text": map[string]any{
 						"type":        "string",
 						"description": "Non-empty UTF-8 text content to send to TailChat.",
+					},
+					"channel": map[string]any{
+						"type":        "string",
+						"description": "Optional target channel ID or name (defaults to the default channel).",
 					},
 				},
 				"required":             []string{"text"},
@@ -71,13 +84,17 @@ func MCPTools() []mcpToolSpec {
 		},
 		{
 			Name:        "send_file",
-			Description: "Send an existing local file on this machine into TailChat and sync it immediately to the user's paired devices.",
+			Description: "Send an existing local file on this machine into TailChat and sync it immediately to the channel's paired devices.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"path": map[string]any{
 						"type":        "string",
 						"description": "Absolute local file path on this machine to send to TailChat.",
+					},
+					"channel": map[string]any{
+						"type":        "string",
+						"description": "Optional target channel ID or name (defaults to the default channel).",
 					},
 				},
 				"required":             []string{"path"},
@@ -113,7 +130,7 @@ func buildMCPInitializeResult(rawParams json.RawMessage, version string) map[str
 			"name":    "tailchat",
 			"version": version,
 		},
-		"instructions": "TailChat desktop send-only integration. Use send_text or send_file to push text or local files to the user's paired devices.",
+		"instructions": "TailChat desktop send-only integration. Use list_channels to inspect joined channels, and send_text or send_file to push text or local files to a channel and sync to the user's paired devices.",
 	}
 }
 
@@ -219,6 +236,54 @@ func (s *Server) handleMCPToolCall(ctx context.Context, req jsonRPCRequest) json
 	}
 
 	switch params.Name {
+	case "list_channels":
+		if trimmed := strings.TrimSpace(string(params.Arguments)); trimmed != "" && trimmed != "null" {
+			var args map[string]any
+			if err := json.Unmarshal(params.Arguments, &args); err != nil {
+				return jsonRPCResponse{
+					JSONRPC: "2.0",
+					ID:      req.ID,
+					Result: mcpCallToolResult{
+						Content: []mcpTextContent{{Type: "text", Text: "invalid arguments for list_channels: " + err.Error()}},
+						IsError: true,
+					},
+				}
+			}
+		}
+		res, _, err := s.doListChannels()
+		if err != nil {
+			return jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result: mcpCallToolResult{
+					Content: []mcpTextContent{{Type: "text", Text: err.Error()}},
+					IsError: true,
+				},
+			}
+		}
+		var summary string
+		if len(res.Channels) == 0 {
+			summary = "No joined channels found."
+		} else {
+			parts := make([]string, 0, len(res.Channels))
+			for _, ch := range res.Channels {
+				defTag := ""
+				if ch.IsDefault {
+					defTag = ", default"
+				}
+				parts = append(parts, fmt.Sprintf("%s (id=%s%s, %d member(s))", ch.Name, ch.ChannelID, defTag, ch.MemberCount))
+			}
+			summary = fmt.Sprintf("Joined channels (%d): %s", len(res.Channels), strings.Join(parts, "; "))
+		}
+		return jsonRPCResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: mcpCallToolResult{
+				Content:           []mcpTextContent{{Type: "text", Text: summary}},
+				StructuredContent: res,
+			},
+		}
+
 	case "send_text":
 		var args SendTextRequest
 		if len(params.Arguments) > 0 {
@@ -233,7 +298,7 @@ func (s *Server) handleMCPToolCall(ctx context.Context, req jsonRPCRequest) json
 				}
 			}
 		}
-		res, _, err := s.doSendText(ctx, args.Text)
+		res, _, err := s.doSendText(ctx, args.Text, args.Channel)
 		if err != nil {
 			return jsonRPCResponse{
 				JSONRPC: "2.0",
@@ -244,7 +309,7 @@ func (s *Server) handleMCPToolCall(ctx context.Context, req jsonRPCRequest) json
 				},
 			}
 		}
-		summary := fmt.Sprintf("Sent text message %s to TailChat (%d online peer(s)).", res.MsgID, res.OnlinePeers)
+		summary := fmt.Sprintf("Sent text message %s to TailChat channel %q (%s) (%d online peer(s)).", res.MsgID, res.ChannelName, res.ChannelID, res.OnlinePeers)
 		return jsonRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -268,7 +333,7 @@ func (s *Server) handleMCPToolCall(ctx context.Context, req jsonRPCRequest) json
 				}
 			}
 		}
-		res, _, err := s.doSendFile(ctx, args.Path)
+		res, _, err := s.doSendFile(ctx, args.Path, args.Channel)
 		if err != nil {
 			return jsonRPCResponse{
 				JSONRPC: "2.0",
@@ -279,7 +344,7 @@ func (s *Server) handleMCPToolCall(ctx context.Context, req jsonRPCRequest) json
 				},
 			}
 		}
-		summary := fmt.Sprintf("Sent file %q (%d bytes, msg_id=%s) to TailChat (%d online peer(s)).", res.FileName, res.FileSize, res.MsgID, res.OnlinePeers)
+		summary := fmt.Sprintf("Sent file %q (%d bytes, msg_id=%s) to TailChat channel %q (%s) (%d online peer(s)).", res.FileName, res.FileSize, res.MsgID, res.ChannelName, res.ChannelID, res.OnlinePeers)
 		return jsonRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,

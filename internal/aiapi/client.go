@@ -113,13 +113,39 @@ func wrapTransportErr(ctx context.Context, err error) error {
 	return fmt.Errorf("%w: %v", ErrOffline, err)
 }
 
-// SendText sends a text message to the running TailChat desktop app.
-func (c *Client) SendText(ctx context.Context, text string) (*SendResult, error) {
-	return c.postSend(ctx, "/api/v1/send/text", SendTextRequest{Text: text})
+// ListChannels returns the joined channels reported by the running TailChat desktop app.
+func (c *Client) ListChannels(ctx context.Context) ([]ChannelInfo, error) {
+	var res ChannelsResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/channels", nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Channels, nil
 }
 
-// SendFile resolves filePath to an absolute path and sends it via the running TailChat desktop app.
+// SendText sends a text message to the default channel of the running TailChat desktop app.
+func (c *Client) SendText(ctx context.Context, text string) (*SendResult, error) {
+	return c.SendTextInChannel(ctx, "", text)
+}
+
+// SendTextInChannel sends a text message to the specified channel (ID or name; empty = default).
+func (c *Client) SendTextInChannel(ctx context.Context, channel, text string) (*SendResult, error) {
+	var res SendResult
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/send/text", SendTextRequest{
+		Text:    text,
+		Channel: strings.TrimSpace(channel),
+	}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// SendFile resolves filePath to an absolute path and sends it to the default channel.
 func (c *Client) SendFile(ctx context.Context, filePath string) (*SendResult, error) {
+	return c.SendFileInChannel(ctx, "", filePath)
+}
+
+// SendFileInChannel resolves filePath to an absolute path and sends it to the specified channel (ID or name; empty = default).
+func (c *Client) SendFileInChannel(ctx context.Context, channel, filePath string) (*SendResult, error) {
 	p := strings.TrimSpace(filePath)
 	if p == "" {
 		return nil, errors.New("file path is empty")
@@ -131,44 +157,56 @@ func (c *Client) SendFile(ctx context.Context, filePath string) (*SendResult, er
 		}
 		p = abs
 	}
-	return c.postSend(ctx, "/api/v1/send/file", SendFileRequest{Path: p})
+	var res SendResult
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/send/file", SendFileRequest{
+		Path:    p,
+		Channel: strings.TrimSpace(channel),
+	}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
-func (c *Client) postSend(ctx context.Context, endpoint string, payload any) (*SendResult, error) {
-	rawBody, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
+func (c *Client) doJSON(ctx context.Context, method, endpoint string, payload, dst any) error {
+	var bodyReader io.Reader
+	if payload != nil {
+		rawBody, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		bodyReader = bytes.NewReader(rawBody)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+endpoint, bytes.NewReader(rawBody))
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+endpoint, bodyReader)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, wrapTransportErr(ctx, err)
+		return wrapTransportErr(ctx, err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxRequestBodyBytes))
 	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
+		return fmt.Errorf("read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		var errResp ErrorResponse
 		if json.Unmarshal(body, &errResp) == nil && strings.TrimSpace(errResp.Error) != "" {
-			return nil, fmt.Errorf("tailchat api (%d): %s", resp.StatusCode, errResp.Error)
+			return fmt.Errorf("tailchat api (%d): %s", resp.StatusCode, errResp.Error)
 		}
-		return nil, fmt.Errorf("tailchat api returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("tailchat api returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	var res SendResult
-	if err := json.Unmarshal(body, &res); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
+	if err := json.Unmarshal(body, dst); err != nil {
+		return fmt.Errorf("decode response: %w", err)
 	}
-	return &res, nil
+	return nil
 }
 
 // ForwardMCP forwards a raw JSON-RPC request to the desktop Streamable HTTP MCP endpoint.
