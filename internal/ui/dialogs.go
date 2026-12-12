@@ -10,6 +10,7 @@ import (
 
 	mygoui "github.com/egoist/mygo/ui"
 
+	"tailchat/internal/aiapi"
 	"tailchat/internal/model"
 	"tailchat/internal/updater"
 )
@@ -1304,13 +1305,25 @@ func (a *App) renderSettingsModal(c *mygoui.Context, snap ViewSnapshot) {
 				}
 			})
 
-			// 4-tab segmented switcher: General · Transfer · Network · About.
-			mygoui.Segmented(c.Key("settings-tab"), &a.settingsTab,
-				t.TabGeneral,
-				t.TabTransfer,
-				t.TabNetwork,
-				t.TabAbout,
-			).Label(t.SettingsTitle).FillEqually().Shrink(0)
+			// Segmented switcher: 5 tabs on desktop (General · Transfer · Network · AI · About);
+			// 4 tabs if ever rendered on non-desktop platforms (mobile uses mobile_settings.go).
+			showAITab := isDesktopPlatform()
+			if showAITab {
+				mygoui.Segmented(c.Key("settings-tab"), &a.settingsTab,
+					t.TabGeneral,
+					t.TabTransfer,
+					t.TabNetwork,
+					t.TabAI,
+					t.TabAbout,
+				).Label(t.SettingsTitle).FillEqually().Shrink(0)
+			} else {
+				mygoui.Segmented(c.Key("settings-tab"), &a.settingsTab,
+					t.TabGeneral,
+					t.TabTransfer,
+					t.TabNetwork,
+					t.TabAbout,
+				).Label(t.SettingsTitle).FillEqually().Shrink(0)
+			}
 
 			mygoui.Scroll(c.Key(fmt.Sprintf("settings-tab-scroll-%d", a.settingsTab))).
 				Grow(1).
@@ -1324,12 +1337,18 @@ func (a *App) renderSettingsModal(c *mygoui.Context, snap ViewSnapshot) {
 						a.renderSettingsTransferTab(c, t)
 					case 2:
 						a.renderSettingsNetworkTab(c, snap, t)
+					case 3:
+						if showAITab {
+							a.renderSettingsAITab(c, snap, t)
+						} else {
+							a.renderSettingsAboutTab(c, snap, t)
+						}
 					default:
 						a.renderSettingsAboutTab(c, snap, t)
 					}
 				})
 
-			if a.settingsTab != 3 {
+			if a.settingsTab < 3 {
 				a.renderSettingsSaveFooter(c, t)
 			}
 		})
@@ -1599,6 +1618,260 @@ func (a *App) renderSettingsSaveFooter(c *mygoui.Context, t uiStrings) {
 			}
 		}
 	})
+}
+
+func (a *App) renderSettingsAITab(c *mygoui.Context, snap ViewSnapshot, t uiStrings) {
+	p := zenPal(c)
+	activeEnabled := snap.Config.AIEnabled || snap.AIStatus.Enabled
+	activePort := snap.Config.EffectiveAIPort()
+	if snap.AIStatus.Port >= 1024 && snap.AIStatus.Port <= 65535 {
+		activePort = snap.AIStatus.Port
+	}
+	activeToken := strings.TrimSpace(snap.Config.AIToken)
+	if strings.TrimSpace(snap.AIStatus.Token) != "" {
+		activeToken = strings.TrimSpace(snap.AIStatus.Token)
+	}
+	if a.aiPortInput == "" {
+		a.aiPortInput = strconv.Itoa(activePort)
+	}
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", activePort)
+	mcpURL := baseURL + "/mcp"
+
+	mygoui.Column(c).Gap(10).Padding(0, 0, 8, 0).FillWidth().Children(func() {
+		// Card 1: Service Toggle, Status Badge & Loopback Port.
+		settingsSectionCard(c, func() {
+			mygoui.Column(c).Gap(3).FillWidth().Children(func() {
+				mygoui.Text(c, t.AIIntegrationTitle).FontSize(12.5).Bold().TextColor(p.Ink)
+				mygoui.Text(c, t.AIIntegrationDesc).FontSize(11).TextColor(p.InkMuted).Wrap()
+			})
+
+			// Live status pill: Running (green), Error (red), or Disabled (neutral).
+			dotColor := p.InkMuted
+			pillBg := p.InputFill
+			pillFg := p.InkSecondary
+			statusLabel := t.AIStatusStopped
+			if snap.AIStatus.Running {
+				dotColor = p.DirectText
+				pillBg = p.DirectSoft
+				pillFg = p.DirectText
+				statusLabel = fmt.Sprintf(t.AIStatusRunningF, baseURL)
+			} else if activeEnabled && snap.AIStatus.LastError != "" {
+				dotColor = p.Danger
+				pillBg = p.DangerSoft
+				pillFg = p.Danger
+				statusLabel = t.AIStatusErrorPref + snap.AIStatus.LastError
+			}
+			mygoui.Row(c).
+				Padding(5, 10).
+				Gap(7).
+				Radius(9).
+				Background(pillBg).
+				AlignItems(mygoui.Center).
+				FillWidth().
+				Children(func() {
+					mygoui.Box(c).Size(7, 7).Radius(99).Background(dotColor).Shrink(0)
+					mygoui.Text(c, statusLabel).
+						FontSize(11.5).
+						FontWeight(600).
+						TextColor(pillFg).
+						Grow(1).
+						MinWidth(0).
+						Wrap()
+				})
+
+			// Immediate-apply enable checkbox + compact port editor.
+			mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).Wrap().FillWidth().Children(func() {
+				enabledVal := activeEnabled
+				mygoui.Checkbox(c.Key("set-ai-enable"), &enabledVal, t.AIEnableLabel)
+				if enabledVal != activeEnabled && !a.aiBusy && snap.AIAvailable {
+					a.applyAIEnabledAsync(enabledVal)
+				}
+
+				mygoui.Spacer(c)
+
+				portDirty := strings.TrimSpace(a.aiPortInput) != strconv.Itoa(activePort)
+				mygoui.Row(c).Gap(6).AlignItems(mygoui.Center).Shrink(0).Children(func() {
+					mygoui.Text(c, t.AIPortLabel).FontSize(11.5).TextColor(p.InkSecondary).NoWrap()
+					mygoui.TextInput(c.Key("set-ai-port"), &a.aiPortInput).
+						Placeholder(strconv.Itoa(model.DefaultAIAPIPort)).
+						Label(t.AIPortLabel).
+						Width(78)
+					if zenPillBtn(c, "btn-ai-apply-port", t.AIApplyPort, false, !portDirty || a.aiBusy || !snap.AIAvailable).Clicked() && portDirty && !a.aiBusy && snap.AIAvailable {
+						parsed, err := strconv.Atoi(strings.TrimSpace(a.aiPortInput))
+						if err != nil || parsed < 1024 || parsed > 65535 {
+							a.aiPortErr = t.ErrInvalidAIPort
+						} else {
+							a.aiPortErr = ""
+							a.applyAIPortAsync(parsed)
+						}
+					}
+				})
+			})
+
+			if a.aiPortErr != "" {
+				mygoui.Text(c, a.aiPortErr).FontSize(11).TextColor(p.Danger).Wrap()
+			}
+		})
+
+		// Card 2: Access Credential (Bearer Token).
+		settingsSectionCard(c, func() {
+			mygoui.Text(c, t.AITokenTitle).FontSize(12.5).Bold().TextColor(p.Ink)
+
+			tokenDisplay := aiapi.MaskToken(activeToken)
+			tokenColor := p.Ink
+			if tokenDisplay == "" {
+				tokenDisplay = t.AITokenEmptyHint
+				tokenColor = p.InkMuted
+			}
+			mygoui.Row(c).
+				Padding(7, 10).
+				Gap(8).
+				Radius(9).
+				Background(p.Surface).
+				Border(1, p.Border).
+				AlignItems(mygoui.Center).
+				FillWidth().
+				Children(func() {
+					tokText := mygoui.Text(c, tokenDisplay).
+						FontSize(11.5).
+						TextColor(tokenColor).
+						Grow(1).
+						MinWidth(0).
+						SingleLine()
+					if activeToken != "" {
+						tokText.Font("SF Mono, Menlo, monospace")
+					}
+				})
+
+			mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).FillWidth().Children(func() {
+				canCopyTok := activeToken != ""
+				if zenPillBtn(c, "btn-ai-copy-token", t.AICopyToken, false, !canCopyTok).Clicked() && canCopyTok {
+					if err := a.writeClipboardText(activeToken, true); err != nil {
+						a.state.SetToast(t.CopyFailedPref+err.Error(), true)
+					} else {
+						a.state.SetToast(t.AITokenCopied, false)
+					}
+				}
+				if zenPillBtn(c, "btn-ai-regen-token", t.AIRegenerateToken, false, a.aiBusy || !snap.AIAvailable).Clicked() && !a.aiBusy && snap.AIAvailable {
+					a.regenerateAITokenAsync()
+				}
+			})
+		})
+
+		// Card 3: Quick Connect (MCP & CLI).
+		settingsSectionCard(c, func() {
+			mygoui.Text(c, t.AIQuickConnectTitle).FontSize(12.5).Bold().TextColor(p.Ink)
+			ready := activeEnabled && activeToken != ""
+			if !ready {
+				mygoui.Text(c, t.AIEnableFirstHint).FontSize(11).TextColor(p.InkMuted).Wrap()
+			}
+
+			mygoui.Row(c).
+				Padding(6, 9).
+				Gap(8).
+				Radius(9).
+				Background(p.Surface).
+				Border(1, p.Border).
+				AlignItems(mygoui.Center).
+				FillWidth().
+				Children(func() {
+					mygoui.Text(c, t.AIMCPURLLabel).FontSize(11).FontWeight(600).TextColor(p.InkSecondary).NoWrap()
+					mygoui.Text(c, mcpURL).
+						FontSize(11).
+						Font("SF Mono, Menlo, monospace").
+						TextColor(p.Ink).
+						Grow(1).
+						MinWidth(0).
+						SingleLine()
+					if zenPillBtn(c, "btn-ai-copy-url", t.AICopyURL, false, !ready).Clicked() && ready {
+						if err := a.writeClipboardText(mcpURL, false); err != nil {
+							a.state.SetToast(t.CopyFailedPref+err.Error(), true)
+						} else {
+							a.state.SetToast(t.AIURLCopied, false)
+						}
+					}
+				})
+
+			mygoui.Row(c).Gap(8).Wrap().AlignItems(mygoui.Center).FillWidth().Children(func() {
+				if zenPillBtn(c, "btn-ai-copy-mcp-json", t.AICopyMCPConfig, true, !ready).Clicked() && ready {
+					cfgJSON := aiapi.MCPConfigJSON(mcpURL, activeToken)
+					if err := a.writeClipboardText(cfgJSON, true); err != nil {
+						a.state.SetToast(t.CopyFailedPref+err.Error(), true)
+					} else {
+						a.state.SetToast(t.AIMCPConfigCopied, false)
+					}
+				}
+				if zenPillBtn(c, "btn-ai-copy-cli", t.AICopyCLI, false, false).Clicked() {
+					cmd := aiapi.CLISendExample(snap.AICLIPath)
+					if err := a.writeClipboardText(cmd, false); err != nil {
+						a.state.SetToast(t.CopyFailedPref+err.Error(), true)
+					} else {
+						a.state.SetToast(t.AICLICopied, false)
+					}
+				}
+				if zenPillBtn(c, "btn-ai-copy-curl", t.AICopyCurl, false, !ready).Clicked() && ready {
+					snippet := aiapi.CurlSendExample(baseURL, activeToken)
+					if err := a.writeClipboardText(snippet, true); err != nil {
+						a.state.SetToast(t.CopyFailedPref+err.Error(), true)
+					} else {
+						a.state.SetToast(t.AICurlCopied, false)
+					}
+				}
+			})
+		})
+
+		// Close button footer on AI tab (mirrors About tab; no shared Save button).
+		mygoui.Row(c).Gap(8).Justify(mygoui.End).FillWidth().Children(func() {
+			if zenPillBtn(c, "settings-ai-close", t.Close, false, false).Clicked() {
+				a.settingsOpen = false
+			}
+		})
+	})
+}
+
+func (a *App) applyAIEnabledAsync(enabled bool) {
+	a.aiBusy = true
+	a.aiPortErr = ""
+	a.dispatchAsync(func() {
+		_ = a.state.SetAIEnabled(context.Background(), enabled)
+		portStr := strconv.Itoa(a.state.Config().EffectiveAIPort())
+		a.asyncMu.Lock()
+		a.pendingAIDone = true
+		a.pendingAIErr = ""
+		a.pendingAIPortSync = portStr
+		a.asyncMu.Unlock()
+		a.invalidate()
+	})
+	a.drainPendingAsync()
+}
+
+func (a *App) applyAIPortAsync(port int) {
+	a.aiBusy = true
+	a.aiPortErr = ""
+	a.dispatchAsync(func() {
+		_ = a.state.SetAIPort(context.Background(), port)
+		portStr := strconv.Itoa(a.state.Config().EffectiveAIPort())
+		a.asyncMu.Lock()
+		a.pendingAIDone = true
+		a.pendingAIErr = ""
+		a.pendingAIPortSync = portStr
+		a.asyncMu.Unlock()
+		a.invalidate()
+	})
+	a.drainPendingAsync()
+}
+
+func (a *App) regenerateAITokenAsync() {
+	a.aiBusy = true
+	a.dispatchAsync(func() {
+		_ = a.state.RegenerateAIToken(context.Background())
+		a.asyncMu.Lock()
+		a.pendingAIDone = true
+		a.pendingAIErr = ""
+		a.asyncMu.Unlock()
+		a.invalidate()
+	})
+	a.drainPendingAsync()
 }
 
 func (a *App) renderSettingsAboutTab(c *mygoui.Context, snap ViewSnapshot, t uiStrings) {

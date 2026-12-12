@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -59,10 +60,13 @@ type App struct {
 
 	// Settings & About modal + Clear History confirmation state.
 	settingsOpen       bool
-	settingsTab        int // 0 = General, 1 = Transfer, 2 = Network, 3 = About
+	settingsTab        int // Desktop: 0=General, 1=Transfer, 2=Network, 3=AI, 4=About
 	settingsDraft      SettingsDraft
 	settingsErr        string
 	settingsSaving     bool
+	aiPortInput        string
+	aiPortErr          string
+	aiBusy             bool
 	clearConfirmOpen   bool
 	pendingDirMu       sync.Mutex
 	pendingDownloadDir *string
@@ -78,6 +82,9 @@ type App struct {
 	pendingSettingsDone   bool
 	pendingSettingsErr    string
 	pendingSettingsClose  bool
+	pendingAIDone         bool
+	pendingAIErr          string
+	pendingAIPortSync     string
 	pendingPair           *pairGenResult
 
 	// Lazily decoded embedded TailChat app icon for About tab.
@@ -359,6 +366,14 @@ func (a *App) drainPendingAsync() {
 		a.pendingSettingsErr = ""
 		a.pendingSettingsClose = false
 	}
+	aiDone := a.pendingAIDone
+	aiErr := a.pendingAIErr
+	aiPortSync := a.pendingAIPortSync
+	if aiDone {
+		a.pendingAIDone = false
+		a.pendingAIErr = ""
+		a.pendingAIPortSync = ""
+	}
 	pairRes := a.pendingPair
 	a.pendingPair = nil
 	a.asyncMu.Unlock()
@@ -400,6 +415,14 @@ func (a *App) drainPendingAsync() {
 			if settingsClose {
 				a.settingsOpen = false
 			}
+		}
+	}
+
+	if aiDone {
+		a.aiBusy = false
+		a.aiPortErr = aiErr
+		if aiPortSync != "" {
+			a.aiPortInput = aiPortSync
 		}
 	}
 
@@ -722,6 +745,9 @@ func (a *App) renderHeaderActions(c *mygoui.Context, snap ViewSnapshot) (mygoui.
 			a.settingsErr = ""
 			a.settingsSaving = false
 			a.settingsTab = 0
+			a.aiPortInput = strconv.Itoa(snap.Config.EffectiveAIPort())
+			a.aiPortErr = ""
+			a.aiBusy = false
 			a.clearConfirmOpen = false
 			a.pendingDirMu.Lock()
 			a.pendingDownloadDir = nil

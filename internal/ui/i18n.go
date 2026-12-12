@@ -335,6 +335,7 @@ type uiStrings struct {
 	TabGeneral         string
 	TabTransfer        string
 	TabNetwork         string
+	TabAI              string
 	TabAbout           string
 	CloseSettings      string
 	DeviceName         string
@@ -392,6 +393,38 @@ type uiStrings struct {
 	AppTagline         string
 	GitHubRepoLabel    string
 	SaveSettings       string
+
+	// Desktop AI Integration settings tab
+	AIIntegrationTitle  string
+	AIIntegrationDesc   string
+	AIEnableLabel       string
+	AIStatusRunningF    string
+	AIStatusStopped     string
+	AIStatusErrorPref   string
+	AIPortLabel         string
+	AIApplyPort         string
+	ErrInvalidAIPort    string
+	AITokenTitle        string
+	AITokenEmptyHint    string
+	AICopyToken         string
+	AIRegenerateToken   string
+	AITokenCopied       string
+	AITokenRegenerated  string
+	AIQuickConnectTitle string
+	AIEnableFirstHint   string
+	AIMCPURLLabel       string
+	AICopyURL           string
+	AIURLCopied         string
+	AICopyMCPConfig     string
+	AIMCPConfigCopied   string
+	AICopyCLI           string
+	AICLICopied         string
+	AICopyCurl          string
+	AICurlCopied        string
+	AIEnabledToast      string
+	AIDisabledToast     string
+	AIPortAppliedToast  string
+	AIApplyFailPref     string
 
 	// Settings validation errors
 	ErrInvalidRegionID    string
@@ -601,6 +634,7 @@ var stringsEN = uiStrings{
 	TabGeneral:         "General",
 	TabTransfer:        "Transfer",
 	TabNetwork:         "Network",
+	TabAI:              "AI",
 	TabAbout:           "About",
 	CloseSettings:      "Close settings",
 	DeviceName:         "Device Name",
@@ -658,6 +692,37 @@ var stringsEN = uiStrings{
 	AppTagline:              "Private P2P Device Mesh",
 	GitHubRepoLabel:         "GitHub",
 	SaveSettings:            "Save",
+
+	AIIntegrationTitle:  "AI Integration (Send-Only)",
+	AIIntegrationDesc:   "Allow local AI tools to send text and files to TailChat via MCP, CLI, or local HTTP API. Reading or deleting history is disabled.",
+	AIEnableLabel:       "Enable local AI service",
+	AIStatusRunningF:    "Running · %s",
+	AIStatusStopped:     "Disabled",
+	AIStatusErrorPref:   "Failed · ",
+	AIPortLabel:         "Loopback Port",
+	AIApplyPort:         "Apply",
+	ErrInvalidAIPort:    "Invalid port (must be 1024–65535)",
+	AITokenTitle:        "Access Token (Bearer)",
+	AITokenEmptyHint:    "Enable AI service to auto-generate a token",
+	AICopyToken:         "Copy Token",
+	AIRegenerateToken:   "Regenerate",
+	AITokenCopied:       "AI token copied",
+	AITokenRegenerated:  "AI token regenerated",
+	AIQuickConnectTitle: "Quick Connect (MCP & CLI)",
+	AIEnableFirstHint:   "Enable the local AI service above to copy ready-to-use MCP and curl configs.",
+	AIMCPURLLabel:       "MCP URL:",
+	AICopyURL:           "Copy URL",
+	AIURLCopied:         "MCP URL copied",
+	AICopyMCPConfig:     "Copy MCP Config (JSON)",
+	AIMCPConfigCopied:   "MCP config JSON copied",
+	AICopyCLI:           "Copy CLI Command",
+	AICLICopied:         "CLI command copied",
+	AICopyCurl:          "Copy curl Example",
+	AICurlCopied:        "curl example copied",
+	AIEnabledToast:      "Local AI service enabled",
+	AIDisabledToast:     "Local AI service disabled",
+	AIPortAppliedToast:  "AI service port updated",
+	AIApplyFailPref:     "AI service error: ",
 
 	ErrInvalidRegionID:    "Invalid Region ID",
 	ErrInvalidDERPPort:    "Invalid DERP port",
@@ -862,6 +927,7 @@ var stringsZH = uiStrings{
 	TabGeneral:         "通用",
 	TabTransfer:        "传输",
 	TabNetwork:         "网络",
+	TabAI:              "AI",
 	TabAbout:           "关于",
 	CloseSettings:      "关闭设置",
 	DeviceName:         "设备名称",
@@ -919,6 +985,37 @@ var stringsZH = uiStrings{
 	AppTagline:              "私有 P2P 设备互联",
 	GitHubRepoLabel:         "GitHub",
 	SaveSettings:            "保存设置",
+
+	AIIntegrationTitle:  "AI 集成（仅发送）",
+	AIIntegrationDesc:   "允许本机 AI 工具通过 MCP、CLI 或本地 HTTP API 向 TailChat 发送文本与文件，不开放历史读取与删除。",
+	AIEnableLabel:       "启用本地 AI 服务",
+	AIStatusRunningF:    "运行中 · %s",
+	AIStatusStopped:     "未启用",
+	AIStatusErrorPref:   "启动失败 · ",
+	AIPortLabel:         "本机端口",
+	AIApplyPort:         "应用",
+	ErrInvalidAIPort:    "端口无效（需在 1024–65535 之间）",
+	AITokenTitle:        "访问凭证（Bearer Token）",
+	AITokenEmptyHint:    "启用本地 AI 服务后将自动生成访问凭证",
+	AICopyToken:         "复制 Token",
+	AIRegenerateToken:   "重新生成",
+	AITokenCopied:       "已复制 AI 访问凭证",
+	AITokenRegenerated:  "已重新生成 AI 访问凭证",
+	AIQuickConnectTitle: "快速接入（MCP & CLI）",
+	AIEnableFirstHint:   "请先启用上方本地 AI 服务，再一键复制 MCP 或 curl 接入配置。",
+	AIMCPURLLabel:       "MCP 地址：",
+	AICopyURL:           "复制 URL",
+	AIURLCopied:         "已复制 MCP 地址",
+	AICopyMCPConfig:     "复制 MCP 配置 (JSON)",
+	AIMCPConfigCopied:   "已复制 MCP 配置 JSON",
+	AICopyCLI:           "复制 CLI 命令",
+	AICLICopied:         "已复制 CLI 命令",
+	AICopyCurl:          "复制 curl 示例",
+	AICurlCopied:        "已复制 curl 示例",
+	AIEnabledToast:      "已启用本地 AI 服务",
+	AIDisabledToast:     "已关闭本地 AI 服务",
+	AIPortAppliedToast:  "已应用 AI 服务端口",
+	AIApplyFailPref:     "AI 服务操作失败：",
 
 	ErrInvalidRegionID:    "Region ID 无效",
 	ErrInvalidDERPPort:    "DERP 端口无效",

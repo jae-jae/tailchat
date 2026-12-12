@@ -484,6 +484,12 @@ func (s *State) Snapshot() ViewSnapshot {
 	if s.updater != nil {
 		updateSt = s.updater.Status()
 	}
+	aiAvail := s.aiCtrl != nil
+	aiSt := s.aiStatus
+	aiCLI := "tailchat"
+	if s.aiCtrl != nil {
+		aiCLI = s.aiCtrl.CLIPath()
+	}
 
 	return ViewSnapshot{
 		Identity:         s.identity,
@@ -497,6 +503,9 @@ func (s *State) Snapshot() ViewSnapshot {
 		Peers:            peers,
 		Transfers:        transfers,
 		Update:           updateSt,
+		AIStatus:         aiSt,
+		AIAvailable:      aiAvail,
+		AICLIPath:        aiCLI,
 		ToastText:        toastTxt,
 		ToastIsErr:       toastErr,
 		ToastExpiresAt:   s.toastExpiresAt,
@@ -928,6 +937,13 @@ func (s *State) RevokeDevice(ctx context.Context, deviceID string) error {
 
 // ApplySettings persists config updates and optionally hot-switches DERP settings.
 func (s *State) ApplySettings(ctx context.Context, cfg model.AppConfig, hotSwitchDERP bool) error {
+	// Preserve live AI integration settings owned by the immediate-apply AI tab so
+	// saving General/Transfer/Network never clobbers AIEnabled/AIPort/AIToken.
+	liveCfg := s.api.Config()
+	cfg.AIEnabled = liveCfg.AIEnabled
+	cfg.AIPort = liveCfg.AIPort
+	cfg.AIToken = liveCfg.AIToken
+
 	if err := s.api.UpdateConfig(ctx, cfg); err != nil {
 		s.SetToast(tr(s.Locale()).ToastSaveFailPref+err.Error(), true)
 		return err
@@ -1009,6 +1025,77 @@ func (s *State) SetPeerDirectAddr(ctx context.Context, deviceID, rawAddr string)
 		s.SetToast(fmt.Sprintf(t.DeviceDirectSavedF, norm), false)
 	}
 	return norm, nil
+}
+
+// SetAIEnabled toggles desktop AI integration immediately without closing Settings.
+func (s *State) SetAIEnabled(ctx context.Context, enabled bool) error {
+	s.mu.RLock()
+	ctrl := s.aiCtrl
+	s.mu.RUnlock()
+	if ctrl == nil {
+		return fmt.Errorf("AI integration unavailable")
+	}
+	err := ctrl.SetEnabled(ctx, enabled)
+	s.syncAIStateLocked(ctrl)
+	t := tr(s.Locale())
+	if err != nil {
+		s.SetToast(t.AIApplyFailPref+err.Error(), true)
+		return err
+	}
+	if enabled {
+		s.SetToast(t.AIEnabledToast, false)
+	} else {
+		s.SetToast(t.AIDisabledToast, false)
+	}
+	return nil
+}
+
+// SetAIPort persists and applies a new loopback port for desktop AI integration.
+func (s *State) SetAIPort(ctx context.Context, port int) error {
+	s.mu.RLock()
+	ctrl := s.aiCtrl
+	s.mu.RUnlock()
+	if ctrl == nil {
+		return fmt.Errorf("AI integration unavailable")
+	}
+	err := ctrl.SetPort(ctx, port)
+	s.syncAIStateLocked(ctrl)
+	t := tr(s.Locale())
+	if err != nil {
+		s.SetToast(t.AIApplyFailPref+err.Error(), true)
+		return err
+	}
+	s.SetToast(t.AIPortAppliedToast, false)
+	return nil
+}
+
+// RegenerateAIToken rotates the desktop AI bearer token immediately.
+func (s *State) RegenerateAIToken(ctx context.Context) error {
+	s.mu.RLock()
+	ctrl := s.aiCtrl
+	s.mu.RUnlock()
+	if ctrl == nil {
+		return fmt.Errorf("AI integration unavailable")
+	}
+	err := ctrl.RegenerateToken(ctx)
+	s.syncAIStateLocked(ctrl)
+	t := tr(s.Locale())
+	if err != nil {
+		s.SetToast(t.AIApplyFailPref+err.Error(), true)
+		return err
+	}
+	s.SetToast(t.AITokenRegenerated, false)
+	return nil
+}
+
+func (s *State) syncAIStateLocked(ctrl AIController) {
+	newCfg := s.api.Config()
+	st := ctrl.Status()
+	s.mu.Lock()
+	s.config = newCfg.Clone()
+	s.aiStatus = st
+	s.mu.Unlock()
+	s.notifyInvalidate()
 }
 
 func sortMessagesAsc(msgs []model.Message) {

@@ -390,6 +390,9 @@ func TestMobileUpdateUIAndroidOnlyAndHiddenOnIOS(t *testing.T) {
 	if iosTester.HasText("应用更新") {
 		t.Fatalf("iOS Settings screen must NOT show external update card")
 	}
+	if iosTester.HasText("AI 集成") || androidTester.HasText("AI 集成") {
+		t.Fatalf("mobile Settings screens must NOT show desktop-only AI integration")
+	}
 }
 
 func TestMobileRenderAuditSnapshotsOptional(t *testing.T) {

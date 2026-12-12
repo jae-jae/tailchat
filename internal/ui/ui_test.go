@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
 
+	"tailchat/internal/aiapi"
 	"tailchat/internal/model"
 )
 
@@ -925,10 +927,17 @@ func TestRenderZenSnapshot2x(t *testing.T) {
 	appSetNet.settingsOpen = true
 	assertValid2xRender(t, mygoui.Render(appSetNet.View, 540, 740, 2), outDir, "09c_settings_network_tab.png")
 
-	// 10. Redesigned Settings modal: About tab (Tab 3).
+	// 9d. Redesigned Settings modal: AI tab (Tab 3).
+	_, stAI, appSetAI, _ := newTestApp(t)
+	appSetAI.settingsDraft = NewSettingsDraft(stAI.Config())
+	appSetAI.settingsTab = 3
+	appSetAI.settingsOpen = true
+	assertValid2xRender(t, mygoui.Render(appSetAI.View, 540, 740, 2), outDir, "09d_settings_ai_tab.png")
+
+	// 10. Redesigned Settings modal: About tab (Tab 4 on desktop).
 	_, stAbout, appSetAbout, _ := newTestApp(t)
 	appSetAbout.settingsDraft = NewSettingsDraft(stAbout.Config())
-	appSetAbout.settingsTab = 3
+	appSetAbout.settingsTab = 4
 	appSetAbout.settingsOpen = true
 	assertValid2xRender(t, mygoui.Render(appSetAbout.View, 540, 740, 2), outDir, "10_settings_about_tab.png")
 
@@ -1422,8 +1431,8 @@ func TestSettingsAboutTabVersionUpdatesAndGitHub(t *testing.T) {
 	}
 	tt.Frame()
 
-	if app.settingsTab != 3 {
-		t.Fatalf("expected settingsTab == 3, got %d", app.settingsTab)
+	if app.settingsTab != 4 {
+		t.Fatalf("expected settingsTab == 4, got %d", app.settingsTab)
 	}
 	for _, want := range []string{"TailChat", "v1.0.0", "软件更新", "检查更新", "GitHub", "github.com/jae-jae/tailchat"} {
 		if !tt.HasText(want) {
@@ -2903,6 +2912,112 @@ func TestLongUnbrokenTextWrapsInsideBubble(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopSettingsAITabFlow(t *testing.T) {
+	mock, st, app, tt := newTestApp(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("pick free port: %v", err)
+	}
+	freePort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	mock.mu.Lock()
+	mock.config.AIPort = freePort
+	mock.mu.Unlock()
+	st.RefreshAll()
+
+	mgr := aiapi.NewManager(mock, aiapi.Options{DataDir: t.TempDir(), Version: "1.8.0-test"})
+	t.Cleanup(func() { _ = mgr.Close() })
+	st.SetAIController(mgr)
+
+	var copiedText string
+	var copiedConcealed bool
+	app.writeClipboardText = func(text string, concealed bool) error {
+		copiedText = text
+		copiedConcealed = concealed
+		return nil
+	}
+
+	// Open Settings and switch to the AI tab (index 3).
+	if err := tt.Click("设置与 DERP"); err != nil {
+		t.Fatalf("open settings: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("AI"); err != nil {
+		t.Fatalf("click AI tab: %v", err)
+	}
+	tt.Frame()
+	if app.settingsTab != 3 {
+		t.Fatalf("settingsTab = %d, want 3", app.settingsTab)
+	}
+	if !tt.HasText("AI 集成（仅发送）") || !tt.HasText("未启用") {
+		t.Fatalf("expected AI tab initial stopped state; texts=%v", tt.Texts())
+	}
+	if tt.HasText("保存设置") {
+		t.Fatalf("AI tab must hide shared Save footer")
+	}
+
+	// Enable local AI service -> immediate apply without closing Settings modal.
+	if err := tt.Click("启用本地 AI 服务"); err != nil {
+		t.Fatalf("enable AI toggle: %v", err)
+	}
+	tt.Frame()
+	if !app.settingsOpen {
+		t.Fatalf("enabling AI must keep Settings modal open")
+	}
+	snap := st.Snapshot()
+	if !snap.Config.AIEnabled || !snap.AIStatus.Running || snap.Config.AIToken == "" {
+		t.Fatalf("expected AI enabled & running with generated token: cfg=%+v st=%+v", snap.Config, snap.AIStatus)
+	}
+	if !tt.HasText("运行中") {
+		t.Fatalf("expected Running status badge; texts=%v", tt.Texts())
+	}
+
+	// Copy MCP JSON config -> must contain active URL and Bearer token.
+	if err := tt.Click("复制 MCP 配置 (JSON)"); err != nil {
+		t.Fatalf("click copy MCP JSON: %v", err)
+	}
+	tt.Frame()
+	if !strings.Contains(copiedText, `"mcpServers"`) || !strings.Contains(copiedText, snap.Config.AIToken) {
+		t.Fatalf("unexpected copied MCP JSON: %q", copiedText)
+	}
+
+	// Copy Token -> must use concealed clipboard flag.
+	if err := tt.Click("复制 Token"); err != nil {
+		t.Fatalf("click copy token: %v", err)
+	}
+	tt.Frame()
+	if copiedText != snap.Config.AIToken || !copiedConcealed {
+		t.Fatalf("copy token got text=%q concealed=%v", copiedText, copiedConcealed)
+	}
+
+	// Regenerate token -> immediately rotates token without closing modal.
+	oldTok := snap.Config.AIToken
+	if err := tt.Click("重新生成"); err != nil {
+		t.Fatalf("click regenerate token: %v", err)
+	}
+	tt.Frame()
+	newTok := st.Snapshot().Config.AIToken
+	if newTok == "" || newTok == oldTok {
+		t.Fatalf("token did not rotate: old=%q new=%q", oldTok, newTok)
+	}
+
+	// Saving General tab must NEVER clobber live AIEnabled / AIPort / AIToken.
+	if err := tt.Click("通用"); err != nil {
+		t.Fatalf("switch to General: %v", err)
+	}
+	tt.Frame()
+	app.settingsDraft.DeviceName = "Studio-AI-Test"
+	if err := tt.Click("保存设置"); err != nil {
+		t.Fatalf("save General settings: %v", err)
+	}
+	tt.Frame()
+	afterSave := st.Config()
+	if afterSave.DeviceName != "Studio-AI-Test" || !afterSave.AIEnabled || afterSave.AIToken != newTok {
+		t.Fatalf("saving General clobbered AI config: %+v", afterSave)
+	}
+}
+
 
 
 
