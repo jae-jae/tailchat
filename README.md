@@ -10,6 +10,7 @@ Built with [**MyGo**](https://github.com/egoist/mygo) GPU-native UI · [**Tailsc
 
 [![Release](https://img.shields.io/github/v/release/jae-jae/tailchat?color=0A84FF)](https://github.com/jae-jae/tailchat/releases/latest)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20%26%20iPadOS-0D96F6?logo=apple&logoColor=white)](https://apps.apple.com/app/id6845945222)
+[![Android](https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white)](https://github.com/jae-jae/tailchat/releases/latest)
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![UI](https://img.shields.io/badge/UI-MyGo%20GPU%20Native-2563EB)](#highlights)
 [![Transport](https://img.shields.io/badge/Transport-Tailscale%20Tailcat-0F172A)](#highlights)
@@ -32,7 +33,7 @@ English | [简体中文](README.zh-CN.md)
 - **QR Code Pairing, Mesh-Wide Sync**: Click **Pair** in the toolbar to generate a pure-Go QR code (with white quiet-zone preservation in dark mode) or copy the pairing code in one click. Signed membership events gossip across your group automatically; revoke any device anytime to sever its tunnel immediately.
 - **Resumable Large-File Transfers & Rich Media Previews**: 1 MiB BLAKE3 content-addressed chunks with persistent bitmaps and automatic CAS reclamation — pause, resume, cancel, rate-limit, and pull concurrently across multiple online peers. Includes inline image thumbnails with fullscreen lightbox, inline audio playback, custom download folder, and one-click **Show in Folder**.
 - **Pure-Go GPU-Native Client (Light/Dark & Bilingual)**: Zero Electron / WebView overhead. Features **Zen Popover (Light)** and **Zen Slate (Dark)** themes with `System / Light / Dark` live preview, auto-detected **English / 简体中文** UI, Floating Capsule composer, 4-tab Settings, platform-native window chrome (macOS traffic lights; two-tier `32px` titlebar + `48px` toolbar on Windows & Linux), system tray, global `Cmd/Ctrl+Shift+T` hotkey, drag-and-drop / clipboard paste, and SQLite WAL + FTS5 full-text search.
-- **Signed Auto-Updater & Multi-Platform Releases**: Built-in signed in-app updater with delta updates and release notes (`Settings → About`), plus automated releases for macOS, Windows, Linux, and headless nodes.
+- **Signed Auto-Updater & Multi-Platform Releases**: Built-in signed in-app updater with delta updates and release notes (`Settings → About`), plus SHA-256 verified in-app Android APK updates and automated releases for Android, macOS, Windows, Linux, and headless nodes.
 - **Headless Always-On Node & Mobile Extensions**: Ships with `tailchat-headless` for NAS / Mac mini / VPS caching, plus an Android foreground-service/share plugin and a pure-Swift iOS Share Extension.
 
 ## Screenshots
@@ -64,11 +65,12 @@ English | [简体中文](README.zh-CN.md)
 
 ### Download Prebuilt Packages
 
-Grab the latest signed desktop binaries from [**GitHub Releases**](https://github.com/jae-jae/tailchat/releases/latest) (verified via `SHA256SUMS.txt`), or install the iOS & iPadOS app directly from the [**App Store**](https://apps.apple.com/app/id6845945222):
+Grab the latest signed desktop, Android APK, and headless binaries from [**GitHub Releases**](https://github.com/jae-jae/tailchat/releases/latest) (verified via `SHA256SUMS.txt`), or install the iOS & iPadOS app directly from the [**App Store**](https://apps.apple.com/app/id6845945222):
 
 | Platform | Architectures | Packages |
 | --- | --- | --- |
 | **iOS / iPadOS** | iPhone & iPad (`iOS 17+`) | [**App Store**](https://apps.apple.com/app/id6845945222) |
+| **Android** | Universal (`Android 8.0+`) | [`.apk` (GitHub Releases)](https://github.com/jae-jae/tailchat/releases/latest) |
 | **macOS** | `arm64`, `amd64` | `.dmg`, `.tar.gz` |
 | **Windows** | `amd64`, `arm64` | `-setup.exe` installer, portable `.zip` |
 | **Linux** | `amd64`, `arm64` | `.deb`, `.rpm`, `.tar.gz` |

@@ -10,6 +10,7 @@
 
 [![Release](https://img.shields.io/github/v/release/jae-jae/tailchat?color=0A84FF)](https://github.com/jae-jae/tailchat/releases/latest)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20%26%20iPadOS-0D96F6?logo=apple&logoColor=white)](https://apps.apple.com/app/id6845945222)
+[![Android](https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white)](https://github.com/jae-jae/tailchat/releases/latest)
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![UI](https://img.shields.io/badge/UI-MyGo%20GPU%20Native-2563EB)](#核心特性)
 [![Transport](https://img.shields.io/badge/Transport-Tailscale%20Tailcat-0F172A)](#核心特性)
@@ -32,7 +33,7 @@
 - **扫码即配对，一次加入全群互通**：点击顶部 **配对** 生成高对比纯 Go 二维码（深色模式下保留纯白静默区）并支持一键复制配对码；签名成员事件自动 Gossip 扩散至群内所有设备，随时一键移除设备并即时断开隧道。
 - **大文件分块断点续传 & 富媒体预览**：1 MiB BLAKE3 内容寻址分块 + 持久化位图与自动空间回收，支持暂停/恢复/取消、限速及多台在线设备并发拉取；内置图片缩略图与全屏灯箱预览、音频内联播放、自定义下载目录以及一键「打开所在目录」。
 - **纯 Go GPU 原生客户端（日夜间主题 & 双语）**：零 Electron / 零 WebView 开销；支持 **Zen Popover（浅色）** 与 **Zen Slate（深色）** 主题及 `跟随系统 / 浅色 / 深色` 实时预览、系统语言自动识别（中英双语）、悬浮胶囊输入栏、4 分类设置弹窗、跨平台原生顶栏适配（macOS 单行交通灯；Windows & Linux 采用独立 `32px` 标题栏 + `48px` 全宽工具栏），并集成系统托盘、`Cmd/Ctrl+Shift+T` 全局唤出、拖拽/粘贴发送与 SQLite WAL + FTS5 全文检索。
-- **签名自动更新 & 多平台安装包**：内置带签名校验与增量补丁的应用内更新（`设置 → 关于`），配合 GitHub Releases 自动发布全平台安装包。
+- **签名自动更新 & 多平台安装包**：内置带签名校验与增量补丁的应用内更新（`设置 → 关于`）及 Android 应用内 SHA-256 校验 APK 更新，配合 GitHub Releases 自动发布 Android、macOS、Windows、Linux 与无头节点安装包。
 - **无头节点 & 移动端扩展**：提供零 UI 的 `tailchat-headless` 常驻节点（适合 NAS / Mac mini / VPS），以及 Android 前台保活/分享插件与纯 Swift iOS Share Extension。
 
 ## 界面预览
@@ -64,11 +65,12 @@
 
 ### 直接下载安装包
 
-前往 [**GitHub Releases**](https://github.com/jae-jae/tailchat/releases/latest) 下载桌面端与无头节点最新签名版本（附 `SHA256SUMS.txt` 校验），或前往 [**App Store**](https://apps.apple.com/app/id6845945222) 直接下载 iOS / iPadOS 正式版：
+前往 [**GitHub Releases**](https://github.com/jae-jae/tailchat/releases/latest) 下载桌面端、Android APK 与无头节点最新签名版本（附 `SHA256SUMS.txt` 校验），或前往 [**App Store**](https://apps.apple.com/app/id6845945222) 直接下载 iOS / iPadOS 正式版：
 
 | 平台 | 架构 | 安装包 / 下载渠道 |
 | --- | --- | --- |
 | **iOS / iPadOS** | iPhone / iPad（`iOS 17+`） | [**App Store 下载**](https://apps.apple.com/app/id6845945222) |
+| **Android** | 通用架构（`Android 8.0+`） | [**`.apk` 安装包（GitHub Releases）**](https://github.com/jae-jae/tailchat/releases/latest) |
 | **macOS** | `arm64`, `amd64` | `.dmg`, `.tar.gz` |
 | **Windows** | `amd64`, `arm64` | `-setup.exe` 安装程序, 绿色 `.zip` |
 | **Linux** | `amd64`, `arm64` | `.deb`, `.rpm`, `.tar.gz` |
