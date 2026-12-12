@@ -3,16 +3,20 @@ package store
 import (
 	"bytes"
 	"crypto/rand"
+	"database/sql"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 
 	"tailchat/internal/model"
 )
@@ -251,7 +255,7 @@ func TestMessagesPaginationTombstonesAndVectorClock(t *testing.T) {
 	}
 
 	// Empty vector clock should be non-nil empty map.
-	vc, err := st.VectorClock()
+	vc, err := st.VectorClock(model.DefaultChannelID)
 	if err != nil || vc == nil || len(vc) != 0 {
 		t.Fatalf("expected empty non-nil vector clock, got (%+v, %v)", vc, err)
 	}
@@ -288,10 +292,13 @@ func TestMessagesPaginationTombstonesAndVectorClock(t *testing.T) {
 		t.Fatalf("duplicate SaveMessage: inserted=%v err=%v", ins, err)
 	}
 
-	// GetMessage hydrates FileBlob.
+	// GetMessage hydrates FileBlob and normalizes ChannelID to DefaultChannelID.
 	gotFileMsg, err := st.GetMessage("01MSG0003")
 	if err != nil || gotFileMsg == nil || gotFileMsg.File == nil {
 		t.Fatalf("GetMessage(01MSG0003) failed to hydrate file: (%+v, %v)", gotFileMsg, err)
+	}
+	if gotFileMsg.ChannelID != model.DefaultChannelID {
+		t.Fatalf("expected ChannelID %q, got %q", model.DefaultChannelID, gotFileMsg.ChannelID)
 	}
 	if gotFileMsg.File.FileName != "quarterly_report.pdf" || len(gotFileMsg.File.Seeders) != 1 {
 		t.Fatalf("hydrated file mismatch: %+v", gotFileMsg.File)
@@ -299,7 +306,7 @@ func TestMessagesPaginationTombstonesAndVectorClock(t *testing.T) {
 
 	// ListMessages excludes both the tombstoned message (01MSG0002) and the tombstone (01MSG0006),
 	// returning newest-capped messages in ascending chronological order.
-	page1, err := st.ListMessages(2, "")
+	page1, err := st.ListMessages("", 2, "")
 	if err != nil {
 		t.Fatalf("ListMessages page1: %v", err)
 	}
@@ -308,7 +315,7 @@ func TestMessagesPaginationTombstonesAndVectorClock(t *testing.T) {
 	}
 
 	// Paginate older messages using beforeMsgID.
-	page2, err := st.ListMessages(2, page1[0].MsgID)
+	page2, err := st.ListMessages(model.DefaultChannelID, 2, page1[0].MsgID)
 	if err != nil {
 		t.Fatalf("ListMessages page2: %v", err)
 	}
@@ -320,7 +327,7 @@ func TestMessagesPaginationTombstonesAndVectorClock(t *testing.T) {
 	}
 
 	// VectorClock reflects highest seq per author including tombstones.
-	vc, err = st.VectorClock()
+	vc, err = st.VectorClock(model.DefaultChannelID)
 	if err != nil {
 		t.Fatalf("VectorClock: %v", err)
 	}
@@ -329,7 +336,7 @@ func TestMessagesPaginationTombstonesAndVectorClock(t *testing.T) {
 	}
 
 	// MessagesAfterClock MUST include tombstones so deletes propagate across devices!
-	delta, err := st.MessagesAfterClock(model.VectorClock{"dev-A": 2, "dev-B": 2}, 10)
+	delta, err := st.MessagesAfterClock(model.DefaultChannelID, model.VectorClock{"dev-A": 2, "dev-B": 2}, 10)
 	if err != nil {
 		t.Fatalf("MessagesAfterClock: %v", err)
 	}
@@ -338,7 +345,7 @@ func TestMessagesPaginationTombstonesAndVectorClock(t *testing.T) {
 	}
 
 	// Partial vector clock missing dev-B should return all of dev-B's messages + newer dev-A messages.
-	partialDelta, err := st.MessagesAfterClock(model.VectorClock{"dev-A": 3}, 10)
+	partialDelta, err := st.MessagesAfterClock("", model.VectorClock{"dev-A": 3}, 10)
 	if err != nil {
 		t.Fatalf("MessagesAfterClock partial: %v", err)
 	}
@@ -383,7 +390,7 @@ func TestSearchMessagesFTSAndSpecialChars(t *testing.T) {
 	}
 
 	// Standard FTS5 query matches non-tombstoned message only.
-	res, err := st.SearchMessages("Tokyo", 10)
+	res, err := st.SearchMessages("", "Tokyo", 10)
 	if err != nil {
 		t.Fatalf("SearchMessages(Tokyo): %v", err)
 	}
@@ -392,7 +399,7 @@ func TestSearchMessagesFTSAndSpecialChars(t *testing.T) {
 	}
 
 	// Search by file_name works via FTS5 and hydrates File.
-	res, err = st.SearchMessages("architecture_v2", 10)
+	res, err = st.SearchMessages(model.DefaultChannelID, "architecture_v2", 10)
 	if err != nil {
 		t.Fatalf("SearchMessages(architecture_v2): %v", err)
 	}
@@ -401,7 +408,7 @@ func TestSearchMessagesFTSAndSpecialChars(t *testing.T) {
 	}
 
 	// Search by late-upserted file_name works.
-	res, err = st.SearchMessages("invoice_2026_final", 10)
+	res, err = st.SearchMessages(model.DefaultChannelID, "invoice_2026_final", 10)
 	if err != nil {
 		t.Fatalf("SearchMessages(invoice_2026_final): %v", err)
 	}
@@ -422,7 +429,7 @@ func TestSearchMessagesFTSAndSpecialChars(t *testing.T) {
 		{`(a:b) OR *`, ""},
 	}
 	for _, tc := range specialQueries {
-		got, err := st.SearchMessages(tc.query, 10)
+		got, err := st.SearchMessages(model.DefaultChannelID, tc.query, 10)
 		if err != nil {
 			t.Fatalf("SearchMessages(%q) errored: %v", tc.query, err)
 		}
@@ -795,5 +802,496 @@ func TestCASOutOfOrderWriteChunkVerificationAndSanitization(t *testing.T) {
 	}
 	if _, ok := recvCAS.HasCompleteBlob(fakeRootHash); ok {
 		t.Fatalf("HasCompleteBlob must remain false after failed AssembleFile")
+	}
+}
+
+func TestLegacySchemaAutoMigrationAndDefaultChannelSeed(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+
+	// Manually construct a pre-channel legacy SQLite database without channel_id, channels, or channel_events.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy raw sqlite: %v", err)
+	}
+	legacyDDL := []string{
+		`CREATE TABLE kv_meta (key TEXT PRIMARY KEY, value BLOB);`,
+		`CREATE TABLE devices (
+			device_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			platform TEXT NOT NULL,
+			sign_public_key BLOB,
+			route_json BLOB,
+			route_epoch INTEGER NOT NULL DEFAULT 0,
+			revoked INTEGER NOT NULL DEFAULT 0,
+			added_at INTEGER NOT NULL DEFAULT 0,
+			last_seen_at INTEGER NOT NULL DEFAULT 0,
+			is_self INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE member_events (
+			event_id TEXT PRIMARY KEY,
+			group_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			target_device_id TEXT NOT NULL,
+			epoch INTEGER NOT NULL DEFAULT 0,
+			payload_json BLOB NOT NULL,
+			created_at INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE messages (
+			msg_id TEXT PRIMARY KEY,
+			author_device_id TEXT NOT NULL,
+			author_name TEXT NOT NULL,
+			author_seq INTEGER NOT NULL,
+			kind TEXT NOT NULL,
+			text_body TEXT NOT NULL DEFAULT '',
+			blob_hash TEXT NOT NULL DEFAULT '',
+			target_msg_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE VIRTUAL TABLE messages_fts USING fts5(msg_id UNINDEXED, text_body, file_name);`,
+		`CREATE TABLE file_blobs (
+			blob_hash TEXT PRIMARY KEY,
+			file_name TEXT NOT NULL DEFAULT '',
+			file_size INTEGER NOT NULL DEFAULT 0,
+			mime_type TEXT NOT NULL DEFAULT '',
+			chunk_size INTEGER NOT NULL DEFAULT 0,
+			chunk_count INTEGER NOT NULL DEFAULT 0,
+			chunk_hashes_json BLOB,
+			thumbnail_webp BLOB,
+			local_path TEXT NOT NULL DEFAULT '',
+			seeders_json BLOB
+		);`,
+		`CREATE TABLE transfer_tasks (
+			blob_hash TEXT PRIMARY KEY,
+			direction TEXT NOT NULL,
+			state TEXT NOT NULL,
+			chunk_count INTEGER NOT NULL DEFAULT 0,
+			chunk_bitmap BLOB,
+			bytes_done INTEGER NOT NULL DEFAULT 0,
+			bytes_total INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);`,
+		`INSERT INTO devices(device_id, name, platform, revoked, is_self) VALUES ('dev-z', 'Phone', 'ios', 0, 0);`,
+		`INSERT INTO devices(device_id, name, platform, revoked, is_self) VALUES ('dev-a', 'Mac', 'macos', 0, 1);`,
+		`INSERT INTO devices(device_id, name, platform, revoked, is_self) VALUES ('dev-revoked', 'Old', 'linux', 1, 0);`,
+		`INSERT INTO messages(msg_id, author_device_id, author_name, author_seq, kind, text_body, created_at)
+		 VALUES ('01LEGACY01', 'dev-a', 'Mac', 1, 'text', 'legacy hello world', 1000);`,
+		`INSERT INTO messages_fts(msg_id, text_body, file_name) VALUES ('01LEGACY01', 'legacy hello world', '');`,
+	}
+	for _, stmt := range legacyDDL {
+		if _, err := rawDB.Exec(stmt); err != nil {
+			_ = rawDB.Close()
+			t.Fatalf("exec legacy stmt %q: %v", stmt, err)
+		}
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close legacy raw db: %v", err)
+	}
+
+	// Open with store.Open() -> should auto-migrate messages.channel_id and seed default channel.
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(legacy): %v", err)
+	}
+
+	gotMsg, err := st.GetMessage("01LEGACY01")
+	if err != nil || gotMsg == nil {
+		t.Fatalf("GetMessage(01LEGACY01): (%+v, %v)", gotMsg, err)
+	}
+	if gotMsg.ChannelID != model.DefaultChannelID {
+		t.Fatalf("legacy message ChannelID = %q, want %q", gotMsg.ChannelID, model.DefaultChannelID)
+	}
+
+	listed, err := st.ListMessages(model.DefaultChannelID, 10, "")
+	if err != nil || len(listed) != 1 || listed[0].MsgID != "01LEGACY01" {
+		t.Fatalf("ListMessages after migration: (%+v, %v)", listed, err)
+	}
+
+	defCh, err := st.GetChannel(model.DefaultChannelID)
+	if err != nil || defCh == nil {
+		t.Fatalf("GetChannel(default): (%+v, %v)", defCh, err)
+	}
+	if !defCh.IsDefault || defCh.Name != "" || defCh.Deleted {
+		t.Fatalf("unexpected default channel metadata: %+v", defCh)
+	}
+	wantMembers := []string{"dev-a", "dev-z"}
+	if !reflect.DeepEqual(defCh.Members, wantMembers) {
+		t.Fatalf("seeded default members = %v, want %v", defCh.Members, wantMembers)
+	}
+
+	// Update default channel members and reopen: migration must NOT overwrite existing default row.
+	defCh.Members = []string{"dev-a"}
+	defCh.UpdatedAt = 5555
+	if err := st.UpsertChannel(*defCh); err != nil {
+		t.Fatalf("UpsertChannel(default): %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	st2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen migrated db: %v", err)
+	}
+	defer st2.Close()
+
+	defCh2, err := st2.GetChannel("")
+	if err != nil || defCh2 == nil {
+		t.Fatalf("GetChannel after reopen: (%+v, %v)", defCh2, err)
+	}
+	if !reflect.DeepEqual(defCh2.Members, []string{"dev-a"}) || defCh2.UpdatedAt != 5555 {
+		t.Fatalf("reopen overwrote default channel: %+v", defCh2)
+	}
+}
+
+func TestChannelAndChannelEventCRUD(t *testing.T) {
+	st, _ := openTestStore(t)
+
+	// Fresh store automatically seeds the default channel.
+	chList, err := st.ListChannels(false)
+	if err != nil {
+		t.Fatalf("ListChannels initial: %v", err)
+	}
+	if len(chList) != 1 || chList[0].ChannelID != model.DefaultChannelID || !chList[0].IsDefault {
+		t.Fatalf("expected seeded default channel, got %+v", chList)
+	}
+	if ch, err := st.GetChannel("nonexistent"); err != nil || ch != nil {
+		t.Fatalf("expected (nil, nil) for missing channel, got (%+v, %v)", ch, err)
+	}
+
+	// Upsert channels with unsorted/duplicate members and varying timestamps/deleted state.
+	chOps := model.Channel{
+		ChannelID: "ch-b",
+		Name:      "Ops",
+		Members:   []string{"dev-3", "dev-1", "dev-3", "", "dev-2"},
+		CreatedAt: 200,
+		UpdatedAt: 200,
+	}
+	chEng := model.Channel{
+		ChannelID: "ch-a",
+		Name:      "Engineering",
+		Members:   []string{"dev-2", "dev-1"},
+		CreatedAt: 200,
+		UpdatedAt: 200,
+	}
+	chEarly := model.Channel{
+		ChannelID: "ch-early",
+		Name:      "Announcements",
+		Members:   nil,
+		CreatedAt: 100,
+		UpdatedAt: 100,
+	}
+	chDeleted := model.Channel{
+		ChannelID: "ch-del",
+		Name:      "Archived",
+		Members:   []string{"dev-1"},
+		Deleted:   true,
+		CreatedAt: 50,
+		UpdatedAt: 300,
+	}
+	for _, ch := range []model.Channel{chOps, chEng, chEarly, chDeleted} {
+		if err := st.UpsertChannel(ch); err != nil {
+			t.Fatalf("UpsertChannel(%s): %v", ch.ChannelID, err)
+		}
+	}
+
+	gotOps, err := st.GetChannel("ch-b")
+	if err != nil || gotOps == nil {
+		t.Fatalf("GetChannel(ch-b): (%+v, %v)", gotOps, err)
+	}
+	if !reflect.DeepEqual(gotOps.Members, []string{"dev-1", "dev-2", "dev-3"}) {
+		t.Fatalf("members not sorted/deduped: %v", gotOps.Members)
+	}
+
+	// ListChannels(false) excludes deleted and orders: is_default DESC, created_at ASC, channel_id ASC.
+	active, err := st.ListChannels(false)
+	if err != nil {
+		t.Fatalf("ListChannels(false): %v", err)
+	}
+	wantActiveOrder := []string{model.DefaultChannelID, "ch-early", "ch-a", "ch-b"}
+	if len(active) != len(wantActiveOrder) {
+		t.Fatalf("active channel count = %d, want %d (%+v)", len(active), len(wantActiveOrder), active)
+	}
+	for i, wantID := range wantActiveOrder {
+		if active[i].ChannelID != wantID {
+			t.Fatalf("active[%d].ChannelID = %q, want %q", i, active[i].ChannelID, wantID)
+		}
+	}
+
+	// ListChannels(true) includes deleted, still sorted properly.
+	all, err := st.ListChannels(true)
+	if err != nil {
+		t.Fatalf("ListChannels(true): %v", err)
+	}
+	wantAllOrder := []string{model.DefaultChannelID, "ch-del", "ch-early", "ch-a", "ch-b"}
+	if len(all) != len(wantAllOrder) {
+		t.Fatalf("all channel count = %d, want %d", len(all), len(wantAllOrder))
+	}
+	for i, wantID := range wantAllOrder {
+		if all[i].ChannelID != wantID {
+			t.Fatalf("all[%d].ChannelID = %q, want %q", i, all[i].ChannelID, wantID)
+		}
+	}
+
+	// SaveChannelEvent idempotency and ListChannelEvents ordering (created_at ASC, event_id ASC).
+	ev2 := model.ChannelEvent{
+		EventID:        "01CEV002",
+		GroupID:        "grp-1",
+		ChannelID:      "ch-a",
+		Kind:           model.ChannelEventRename,
+		Name:           "Eng Core",
+		IssuerDeviceID: "dev-1",
+		CreatedAt:      200,
+	}
+	ev1b := model.ChannelEvent{
+		EventID:        "01CEV001B",
+		GroupID:        "grp-1",
+		ChannelID:      "ch-a",
+		Kind:           model.ChannelEventMemberAdd,
+		TargetDeviceID: "dev-2",
+		IssuerDeviceID: "dev-1",
+		CreatedAt:      100,
+	}
+	ev1a := model.ChannelEvent{
+		EventID:        "01CEV001A",
+		GroupID:        "grp-1",
+		ChannelID:      "ch-a",
+		Kind:           model.ChannelEventCreate,
+		Name:           "Engineering",
+		Members:        []string{"dev-1"},
+		IssuerDeviceID: "dev-1",
+		CreatedAt:      100,
+	}
+
+	for _, ev := range []model.ChannelEvent{ev2, ev1b, ev1a} {
+		ins, err := st.SaveChannelEvent(ev)
+		if err != nil || !ins {
+			t.Fatalf("SaveChannelEvent(%s): inserted=%v err=%v", ev.EventID, ins, err)
+		}
+	}
+	// Duplicate must return inserted=false.
+	if ins, err := st.SaveChannelEvent(ev1a); err != nil || ins {
+		t.Fatalf("duplicate SaveChannelEvent: inserted=%v err=%v", ins, err)
+	}
+
+	evs, err := st.ListChannelEvents()
+	if err != nil {
+		t.Fatalf("ListChannelEvents: %v", err)
+	}
+	wantEvIDs := []string{"01CEV001A", "01CEV001B", "01CEV002"}
+	if len(evs) != len(wantEvIDs) {
+		t.Fatalf("ListChannelEvents len = %d, want %d", len(evs), len(wantEvIDs))
+	}
+	for i, id := range wantEvIDs {
+		if evs[i].EventID != id {
+			t.Fatalf("evs[%d].EventID = %q, want %q", i, evs[i].EventID, id)
+		}
+	}
+}
+
+func TestChannelScopedIsolationAndVectorClocks(t *testing.T) {
+	st, _ := openTestStore(t)
+
+	// Insert messages with identical keywords and authors across default and ch-eng.
+	msgs := []model.Message{
+		// Default channel (explicit and empty)
+		{MsgID: "01M001", ChannelID: "", AuthorDeviceID: "dev-A", AuthorName: "A", AuthorSeq: 1, Kind: model.MessageKindText, TextBody: "deploy gateway alpha-v1", CreatedAt: 10},
+		{MsgID: "01M002", ChannelID: model.DefaultChannelID, AuthorDeviceID: "dev-B", AuthorName: "B", AuthorSeq: 1, Kind: model.MessageKindText, TextBody: "default note C++20", CreatedAt: 20},
+		// ch-eng channel
+		{MsgID: "01M003", ChannelID: "ch-eng", AuthorDeviceID: "dev-A", AuthorName: "A", AuthorSeq: 2, Kind: model.MessageKindText, TextBody: "deploy gateway eng-only", CreatedAt: 30},
+		{MsgID: "01M004", ChannelID: "ch-eng", AuthorDeviceID: "dev-A", AuthorName: "A", AuthorSeq: 3, Kind: model.MessageKindText, TextBody: "eng C++20 secret", CreatedAt: 40},
+		{MsgID: "01M005", ChannelID: "ch-eng", AuthorDeviceID: "dev-A", AuthorName: "A", AuthorSeq: 4, Kind: model.MessageKindTombstone, TargetMsgID: "01M004", CreatedAt: 50},
+		// ch-ops channel
+		{MsgID: "01M006", ChannelID: "ch-ops", AuthorDeviceID: "dev-C", AuthorName: "C", AuthorSeq: 1, Kind: model.MessageKindText, TextBody: "ops only", CreatedAt: 60},
+	}
+	for _, m := range msgs {
+		if ins, err := st.SaveMessage(m); err != nil || !ins {
+			t.Fatalf("SaveMessage(%s): ins=%v err=%v", m.MsgID, ins, err)
+		}
+	}
+
+	// ListMessages isolation
+	defMsgs, err := st.ListMessages(model.DefaultChannelID, 10, "")
+	if err != nil || len(defMsgs) != 2 || defMsgs[0].MsgID != "01M001" || defMsgs[1].MsgID != "01M002" {
+		t.Fatalf("default ListMessages: (%+v, %v)", defMsgs, err)
+	}
+	engMsgs, err := st.ListMessages("ch-eng", 10, "")
+	if err != nil || len(engMsgs) != 1 || engMsgs[0].MsgID != "01M003" {
+		t.Fatalf("ch-eng ListMessages: (%+v, %v)", engMsgs, err)
+	}
+
+	// SearchMessages FTS5 isolation
+	ftsDef, err := st.SearchMessages("", "gateway", 10)
+	if err != nil || len(ftsDef) != 1 || ftsDef[0].MsgID != "01M001" {
+		t.Fatalf("FTS default SearchMessages: (%+v, %v)", ftsDef, err)
+	}
+	ftsEng, err := st.SearchMessages("ch-eng", "gateway", 10)
+	if err != nil || len(ftsEng) != 1 || ftsEng[0].MsgID != "01M003" {
+		t.Fatalf("FTS ch-eng SearchMessages: (%+v, %v)", ftsEng, err)
+	}
+	ftsOps, err := st.SearchMessages("ch-ops", "gateway", 10)
+	if err != nil || len(ftsOps) != 0 {
+		t.Fatalf("FTS ch-ops SearchMessages expected empty: (%+v, %v)", ftsOps, err)
+	}
+
+	// SearchMessages LIKE fallback isolation (special chars C++20)
+	likeDef, err := st.SearchMessages(model.DefaultChannelID, "C++20", 10)
+	if err != nil || len(likeDef) != 1 || likeDef[0].MsgID != "01M002" {
+		t.Fatalf("LIKE default SearchMessages: (%+v, %v)", likeDef, err)
+	}
+	likeEng, err := st.SearchMessages("ch-eng", "C++20", 10)
+	if err != nil || len(likeEng) != 0 {
+		t.Fatalf("LIKE ch-eng SearchMessages (tombstoned 01M004): (%+v, %v)", likeEng, err)
+	}
+
+	// MessagesAfterClock isolation (includes tombstones in ch-eng, excludes other channels)
+	deltaEng, err := st.MessagesAfterClock("ch-eng", model.VectorClock{"dev-A": 2}, 10)
+	if err != nil || len(deltaEng) != 2 || deltaEng[0].MsgID != "01M004" || deltaEng[1].MsgID != "01M005" {
+		t.Fatalf("ch-eng MessagesAfterClock: (%+v, %v)", deltaEng, err)
+	}
+	deltaDef, err := st.MessagesAfterClock("", model.VectorClock{"dev-A": 1}, 10)
+	if err != nil || len(deltaDef) != 1 || deltaDef[0].MsgID != "01M002" {
+		t.Fatalf("default MessagesAfterClock: (%+v, %v)", deltaDef, err)
+	}
+
+	// VectorClock per channel
+	vcDef, err := st.VectorClock("")
+	if err != nil || vcDef["dev-A"] != 1 || vcDef["dev-B"] != 1 || vcDef["dev-C"] != 0 {
+		t.Fatalf("default VectorClock: (%+v, %v)", vcDef, err)
+	}
+	vcEng, err := st.VectorClock("ch-eng")
+	if err != nil || vcEng["dev-A"] != 4 || len(vcEng) != 1 {
+		t.Fatalf("ch-eng VectorClock: (%+v, %v)", vcEng, err)
+	}
+
+	// ChannelVectorClocks across all channels
+	cvc, err := st.ChannelVectorClocks()
+	if err != nil {
+		t.Fatalf("ChannelVectorClocks: %v", err)
+	}
+	wantCVC := model.ChannelVectorClock{
+		model.DefaultChannelID: {"dev-A": 1, "dev-B": 1},
+		"ch-eng":               {"dev-A": 4},
+		"ch-ops":               {"dev-C": 1},
+	}
+	if !reflect.DeepEqual(cvc, wantCVC) {
+		t.Fatalf("ChannelVectorClocks = %+v, want %+v", cvc, wantCVC)
+	}
+}
+
+func TestDeleteMessagesByChannelNextAuthorSeqMonotonicAndBlobChannels(t *testing.T) {
+	st, dbPath := openTestStore(t)
+
+	sharedHash := model.Blake3Hex([]byte("shared-attachment"))
+	sharedBlob := &model.FileBlob{
+		BlobHash:   sharedHash,
+		FileName:   "shared_deck.pdf",
+		FileSize:   17,
+		MimeType:   "application/pdf",
+		ChunkSize:  model.DefaultChunkSize,
+		ChunkCount: 1,
+		LocalPath:  "/cas/blobs/ab/shared",
+		Seeders:    []string{"dev-A"},
+	}
+
+	// Advance NextAuthorSeq for dev-A: 1, 2, 3.
+	for i := uint64(1); i <= 3; i++ {
+		seq, err := st.NextAuthorSeq("dev-A")
+		if err != nil || seq != i {
+			t.Fatalf("NextAuthorSeq step %d = (%d, %v)", i, seq, err)
+		}
+	}
+
+	// Save messages in ch-a, ch-b, and ch-c (tombstoned in ch-c), plus SaveMessage with higher AuthorSeq=7.
+	entries := []model.Message{
+		{MsgID: "01D001", ChannelID: "ch-a", AuthorDeviceID: "dev-A", AuthorName: "A", AuthorSeq: 1, Kind: model.MessageKindText, TextBody: "alpha room msg", CreatedAt: 10},
+		{MsgID: "01D002", ChannelID: "ch-a", AuthorDeviceID: "dev-A", AuthorName: "A", AuthorSeq: 2, Kind: model.MessageKindFile, TextBody: "shared in a", BlobHash: sharedHash, File: sharedBlob, CreatedAt: 20},
+		{MsgID: "01D003", ChannelID: "ch-b", AuthorDeviceID: "dev-A", AuthorName: "A", AuthorSeq: 3, Kind: model.MessageKindFile, TextBody: "shared in b", BlobHash: sharedHash, File: sharedBlob, CreatedAt: 30},
+		{MsgID: "01D004", ChannelID: "ch-c", AuthorDeviceID: "dev-A", AuthorName: "A", AuthorSeq: 4, Kind: model.MessageKindFile, TextBody: "shared in c", BlobHash: sharedHash, File: sharedBlob, CreatedAt: 40},
+		{MsgID: "01D005", ChannelID: "ch-c", AuthorDeviceID: "dev-A", AuthorName: "A", AuthorSeq: 7, Kind: model.MessageKindTombstone, TargetMsgID: "01D004", CreatedAt: 50},
+	}
+	for _, m := range entries {
+		if ins, err := st.SaveMessage(m); err != nil || !ins {
+			t.Fatalf("SaveMessage(%s): ins=%v err=%v", m.MsgID, ins, err)
+		}
+	}
+
+	// BlobChannelIDs should return sorted ["ch-a", "ch-b"], excluding tombstoned ch-c.
+	chIDs, err := st.BlobChannelIDs(sharedHash)
+	if err != nil {
+		t.Fatalf("BlobChannelIDs: %v", err)
+	}
+	if !reflect.DeepEqual(chIDs, []string{"ch-a", "ch-b"}) {
+		t.Fatalf("BlobChannelIDs = %v, want [ch-a ch-b]", chIDs)
+	}
+	if emptyIDs, err := st.BlobChannelIDs(""); err != nil || len(emptyIDs) != 0 {
+		t.Fatalf("BlobChannelIDs(\"\") = (%v, %v), want empty", emptyIDs, err)
+	}
+
+	// DeleteMessagesByChannel("ch-a") cleans messages & FTS in ch-a, leaves ch-b and file_blobs intact.
+	if err := st.DeleteMessagesByChannel("ch-a"); err != nil {
+		t.Fatalf("DeleteMessagesByChannel(ch-a): %v", err)
+	}
+
+	if msgsA, err := st.ListMessages("ch-a", 10, ""); err != nil || len(msgsA) != 0 {
+		t.Fatalf("ch-a ListMessages after delete: (%+v, %v)", msgsA, err)
+	}
+	if ftsA, err := st.SearchMessages("ch-a", "alpha", 10); err != nil || len(ftsA) != 0 {
+		t.Fatalf("ch-a SearchMessages after delete: (%+v, %v)", ftsA, err)
+	}
+	if ftsFileA, err := st.SearchMessages("ch-a", "shared_deck", 10); err != nil || len(ftsFileA) != 0 {
+		t.Fatalf("ch-a SearchMessages(file) after delete: (%+v, %v)", ftsFileA, err)
+	}
+
+	// ch-b and file_blobs remain intact.
+	if msgsB, err := st.ListMessages("ch-b", 10, ""); err != nil || len(msgsB) != 1 || msgsB[0].MsgID != "01D003" {
+		t.Fatalf("ch-b ListMessages after ch-a delete: (%+v, %v)", msgsB, err)
+	}
+	if blob, err := st.GetFileBlob(sharedHash); err != nil || blob == nil || blob.LocalPath != "/cas/blobs/ab/shared" {
+		t.Fatalf("file_blobs should remain intact after DeleteMessagesByChannel: (%+v, %v)", blob, err)
+	}
+	chIDsAfter, err := st.BlobChannelIDs(sharedHash)
+	if err != nil || !reflect.DeepEqual(chIDsAfter, []string{"ch-b"}) {
+		t.Fatalf("BlobChannelIDs after ch-a delete = (%v, %v), want [ch-b]", chIDsAfter, err)
+	}
+
+	// Also delete ch-b and ch-c so messages table has ZERO rows for dev-A, then close & reopen.
+	if err := st.DeleteMessagesByChannel("ch-b"); err != nil {
+		t.Fatalf("DeleteMessagesByChannel(ch-b): %v", err)
+	}
+	if err := st.DeleteMessagesByChannel("ch-c"); err != nil {
+		t.Fatalf("DeleteMessagesByChannel(ch-c): %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	st2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer st2.Close()
+
+	// NextAuthorSeq must NOT regress even when messages table is completely empty after reopen!
+	nextSeq, err := st2.NextAuthorSeq("dev-A")
+	if err != nil {
+		t.Fatalf("NextAuthorSeq after delete+reopen: %v", err)
+	}
+	if nextSeq != 8 {
+		t.Fatalf("NextAuthorSeq regressed: got %d, want 8", nextSeq)
+	}
+
+	// Saving an older AuthorSeq (e.g. 2) after reopen must NOT pull the high-water mark backwards.
+	if ins, err := st2.SaveMessage(model.Message{
+		MsgID: "01D099", ChannelID: "ch-a", AuthorDeviceID: "dev-A", AuthorName: "A", AuthorSeq: 2, Kind: model.MessageKindText, TextBody: "late old seq", CreatedAt: 99,
+	}); err != nil || !ins {
+		t.Fatalf("SaveMessage old seq: ins=%v err=%v", ins, err)
+	}
+	nextSeq2, err := st2.NextAuthorSeq("dev-A")
+	if err != nil {
+		t.Fatalf("NextAuthorSeq after late old seq: %v", err)
+	}
+	if nextSeq2 != 9 {
+		t.Fatalf("NextAuthorSeq regressed after old seq insert: got %d, want 9", nextSeq2)
 	}
 }

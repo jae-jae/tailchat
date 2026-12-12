@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -101,8 +102,26 @@ func (s *SQLiteStore) initSchema() error {
 			payload_json BLOB NOT NULL,
 			created_at INTEGER NOT NULL DEFAULT 0
 		);`,
+		`CREATE TABLE IF NOT EXISTS channels (
+			channel_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL DEFAULT '',
+			is_default INTEGER NOT NULL DEFAULT 0,
+			members_json BLOB NOT NULL,
+			deleted INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS channel_events (
+			event_id TEXT PRIMARY KEY,
+			group_id TEXT NOT NULL,
+			channel_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			payload_json BLOB NOT NULL,
+			created_at INTEGER NOT NULL DEFAULT 0
+		);`,
 		`CREATE TABLE IF NOT EXISTS messages (
 			msg_id TEXT PRIMARY KEY,
+			channel_id TEXT NOT NULL DEFAULT 'default',
 			author_device_id TEXT NOT NULL,
 			author_name TEXT NOT NULL,
 			author_seq INTEGER NOT NULL,
@@ -112,9 +131,6 @@ func (s *SQLiteStore) initSchema() error {
 			target_msg_id TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL DEFAULT 0
 		);`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_author_seq ON messages(author_device_id, author_seq);`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_target_msg ON messages(target_msg_id) WHERE target_msg_id != '';`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_blob_hash ON messages(blob_hash) WHERE blob_hash != '';`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(msg_id UNINDEXED, text_body, file_name);`,
 		`CREATE TABLE IF NOT EXISTS file_blobs (
 			blob_hash TEXT PRIMARY KEY,
@@ -146,7 +162,116 @@ func (s *SQLiteStore) initSchema() error {
 			return fmt.Errorf("init schema: %w", err)
 		}
 	}
+
+	if err := s.migrateMessagesChannelID(); err != nil {
+		return fmt.Errorf("migrate messages channel_id: %w", err)
+	}
+
+	indexes := []string{
+		`CREATE INDEX IF NOT EXISTS idx_messages_author_seq ON messages(author_device_id, author_seq);`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_target_msg ON messages(target_msg_id) WHERE target_msg_id != '';`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_blob_hash ON messages(blob_hash) WHERE blob_hash != '';`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_channel_msg ON messages(channel_id, msg_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_channel_author_seq ON messages(channel_id, author_device_id, author_seq);`,
+	}
+	for _, stmt := range indexes {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("init indexes: %w", err)
+		}
+	}
+
+	if err := s.seedDefaultChannel(); err != nil {
+		return fmt.Errorf("seed default channel: %w", err)
+	}
 	return nil
+}
+
+func (s *SQLiteStore) migrateMessagesChannelID() error {
+	rows, err := s.db.Query(`PRAGMA table_info(messages)`)
+	if err != nil {
+		return err
+	}
+	hasChannelID := false
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == "channel_id" {
+			hasChannelID = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !hasChannelID {
+		if _, err := s.db.Exec(
+			fmt.Sprintf(`ALTER TABLE messages ADD COLUMN channel_id TEXT NOT NULL DEFAULT '%s';`, model.DefaultChannelID),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteStore) seedDefaultChannel() error {
+	var count int
+	if err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM channels WHERE channel_id = ?`,
+		model.DefaultChannelID,
+	).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+
+	rows, err := s.db.Query(`SELECT device_id FROM devices WHERE revoked = 0 ORDER BY device_id ASC`)
+	if err != nil {
+		return err
+	}
+	var rawMembers []string
+	for rows.Next() {
+		var devID string
+		if err := rows.Scan(&devID); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		rawMembers = append(rawMembers, devID)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	members := normalizeUniqueSortedStrings(rawMembers)
+	membersJSON, err := json.Marshal(members)
+	if err != nil {
+		return fmt.Errorf("marshal default channel members: %w", err)
+	}
+
+	_, err = s.db.Exec(
+		`INSERT OR IGNORE INTO channels(
+			channel_id, name, is_default, members_json, deleted, created_at, updated_at
+		) VALUES (?, '', 1, ?, 0, 0, 0)`,
+		model.DefaultChannelID, membersJSON,
+	)
+	return err
 }
 
 // Close closes the underlying SQLite database handle.
@@ -162,8 +287,9 @@ func (s *SQLiteStore) Close() error {
 // --- Identity & Config ---
 
 const (
-	kvKeyIdentity = "identity"
-	kvKeyConfig   = "config"
+	kvKeyIdentity        = "identity"
+	kvKeyConfig          = "config"
+	kvKeyPrefixAuthorSeq = "author_seq:"
 )
 
 func (s *SQLiteStore) LoadIdentity() (*model.LocalIdentity, error) {
@@ -364,14 +490,187 @@ func (s *SQLiteStore) ListMemberEvents() ([]model.MemberEvent, error) {
 	return events, rows.Err()
 }
 
+// --- Channels & Channel Events ---
+
+func (s *SQLiteStore) UpsertChannel(ch model.Channel) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	ch.ChannelID = model.NormalizeChannelID(ch.ChannelID)
+	if ch.ChannelID == model.DefaultChannelID {
+		ch.IsDefault = true
+	}
+	members := normalizeUniqueSortedStrings(ch.Members)
+	membersJSON, err := json.Marshal(members)
+	if err != nil {
+		return fmt.Errorf("marshal channel members: %w", err)
+	}
+
+	_, err = s.db.Exec(
+		`INSERT INTO channels(
+			channel_id, name, is_default, members_json, deleted, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(channel_id) DO UPDATE SET
+			name = excluded.name,
+			is_default = excluded.is_default,
+			members_json = excluded.members_json,
+			deleted = excluded.deleted,
+			created_at = excluded.created_at,
+			updated_at = excluded.updated_at`,
+		ch.ChannelID, ch.Name, boolToInt(ch.IsDefault), membersJSON,
+		boolToInt(ch.Deleted), ch.CreatedAt, ch.UpdatedAt,
+	)
+	return err
+}
+
+func (s *SQLiteStore) GetChannel(channelID string) (*model.Channel, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	channelID = model.NormalizeChannelID(channelID)
+	row := s.db.QueryRow(
+		`SELECT channel_id, name, is_default, members_json, deleted, created_at, updated_at
+		 FROM channels WHERE channel_id = ?`,
+		channelID,
+	)
+	ch, err := scanChannel(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &ch, nil
+}
+
+func (s *SQLiteStore) ListChannels(includeDeleted bool) ([]model.Channel, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	query := `SELECT channel_id, name, is_default, members_json, deleted, created_at, updated_at
+	          FROM channels`
+	if !includeDeleted {
+		query += ` WHERE deleted = 0`
+	}
+	query += ` ORDER BY is_default DESC, created_at ASC, channel_id ASC`
+
+	rows, err := s.db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var channels []model.Channel
+	for rows.Next() {
+		ch, err := scanChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		channels = append(channels, ch)
+	}
+	return channels, rows.Err()
+}
+
+func (s *SQLiteStore) SaveChannelEvent(ev model.ChannelEvent) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return false, fmt.Errorf("marshal channel event: %w", err)
+	}
+
+	res, err := s.db.Exec(
+		`INSERT OR IGNORE INTO channel_events(
+			event_id, group_id, channel_id, kind, payload_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?)`,
+		ev.EventID, ev.GroupID, model.NormalizeChannelID(ev.ChannelID), string(ev.Kind), payload, ev.CreatedAt,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (s *SQLiteStore) ListChannelEvents() ([]model.ChannelEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.Query(
+		`SELECT payload_json FROM channel_events ORDER BY created_at ASC, event_id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var events []model.ChannelEvent
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			return nil, err
+		}
+		var ev model.ChannelEvent
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return nil, fmt.Errorf("unmarshal channel event: %w", err)
+		}
+		events = append(events, ev)
+	}
+	return events, rows.Err()
+}
+
 // --- Messages & Search ---
+
+func authorSeqKVKey(authorDeviceID string) string {
+	return kvKeyPrefixAuthorSeq + authorDeviceID
+}
+
+func getAuthorSeqHighWaterTx(tx *sql.Tx, authorDeviceID string) (uint64, error) {
+	var raw []byte
+	err := tx.QueryRow(`SELECT value FROM kv_meta WHERE key = ?`, authorSeqKVKey(authorDeviceID)).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return 0, nil
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse author_seq high-water mark: %w", err)
+	}
+	return v, nil
+}
+
+func setAuthorSeqHighWaterTx(tx *sql.Tx, authorDeviceID string, seq uint64) error {
+	_, err := tx.Exec(
+		`INSERT INTO kv_meta(key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		authorSeqKVKey(authorDeviceID),
+		[]byte(strconv.FormatUint(seq, 10)),
+	)
+	return err
+}
 
 func (s *SQLiteStore) NextAuthorSeq(authorDeviceID string) (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var maxDB uint64
-	err := s.db.QueryRow(
+	err = tx.QueryRow(
 		`SELECT COALESCE(MAX(author_seq), 0) FROM messages WHERE author_device_id = ?`,
 		authorDeviceID,
 	).Scan(&maxDB)
@@ -379,11 +678,27 @@ func (s *SQLiteStore) NextAuthorSeq(authorDeviceID string) (uint64, error) {
 		return 0, err
 	}
 
+	kvSeq, err := getAuthorSeqHighWaterTx(tx, authorDeviceID)
+	if err != nil {
+		return 0, err
+	}
+
 	cur := maxDB
+	if kvSeq > cur {
+		cur = kvSeq
+	}
 	if mem := s.lastSeq[authorDeviceID]; mem > cur {
 		cur = mem
 	}
 	next := cur + 1
+
+	if err := setAuthorSeqHighWaterTx(tx, authorDeviceID, next); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+
 	s.lastSeq[authorDeviceID] = next
 	return next, nil
 }
@@ -391,6 +706,8 @@ func (s *SQLiteStore) NextAuthorSeq(authorDeviceID string) (uint64, error) {
 func (s *SQLiteStore) SaveMessage(msg model.Message) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	msg.ChannelID = model.NormalizeChannelID(msg.ChannelID)
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -409,10 +726,10 @@ func (s *SQLiteStore) SaveMessage(msg model.Message) (bool, error) {
 
 	res, err := tx.Exec(
 		`INSERT OR IGNORE INTO messages(
-			msg_id, author_device_id, author_name, author_seq, kind,
+			msg_id, channel_id, author_device_id, author_name, author_seq, kind,
 			text_body, blob_hash, target_msg_id, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		msg.MsgID, msg.AuthorDeviceID, msg.AuthorName, msg.AuthorSeq, string(msg.Kind),
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		msg.MsgID, msg.ChannelID, msg.AuthorDeviceID, msg.AuthorName, msg.AuthorSeq, string(msg.Kind),
 		msg.TextBody, msg.BlobHash, msg.TargetMsgID, msg.CreatedAt,
 	)
 	if err != nil {
@@ -424,6 +741,7 @@ func (s *SQLiteStore) SaveMessage(msg model.Message) (bool, error) {
 	}
 	inserted := n > 0
 
+	var persistedSeq uint64
 	if inserted {
 		if msg.Kind != model.MessageKindTombstone {
 			fileName := ""
@@ -439,14 +757,31 @@ func (s *SQLiteStore) SaveMessage(msg model.Message) (bool, error) {
 				return false, fmt.Errorf("index message fts: %w", err)
 			}
 		}
+		if msg.AuthorSeq > 0 {
+			persistedSeq, err = getAuthorSeqHighWaterTx(tx, msg.AuthorDeviceID)
+			if err != nil {
+				return false, err
+			}
+			if msg.AuthorSeq > persistedSeq {
+				if err := setAuthorSeqHighWaterTx(tx, msg.AuthorDeviceID, msg.AuthorSeq); err != nil {
+					return false, err
+				}
+				persistedSeq = msg.AuthorSeq
+			}
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 
-	if inserted && msg.AuthorSeq > s.lastSeq[msg.AuthorDeviceID] {
-		s.lastSeq[msg.AuthorDeviceID] = msg.AuthorSeq
+	if inserted {
+		if persistedSeq > s.lastSeq[msg.AuthorDeviceID] {
+			s.lastSeq[msg.AuthorDeviceID] = persistedSeq
+		}
+		if msg.AuthorSeq > s.lastSeq[msg.AuthorDeviceID] {
+			s.lastSeq[msg.AuthorDeviceID] = msg.AuthorSeq
+		}
 	}
 	return inserted, nil
 }
@@ -456,7 +791,7 @@ func (s *SQLiteStore) GetMessage(msgID string) (*model.Message, error) {
 	defer s.mu.Unlock()
 
 	row := s.db.QueryRow(
-		`SELECT msg_id, author_device_id, author_name, author_seq, kind,
+		`SELECT msg_id, channel_id, author_device_id, author_name, author_seq, kind,
 		        text_body, blob_hash, target_msg_id, created_at
 		 FROM messages WHERE msg_id = ?`,
 		msgID,
@@ -474,25 +809,27 @@ func (s *SQLiteStore) GetMessage(msgID string) (*model.Message, error) {
 	return &msg, nil
 }
 
-// ListMessages returns up to limit newest visible messages in chronological ascending order (msg_id ASC).
+// ListMessages returns up to limit newest visible messages in channelID in chronological ascending order (msg_id ASC).
 // If beforeMsgID is non-empty, only messages with msg_id < beforeMsgID are considered.
 // Tombstone entries and messages targeted by a tombstone are excluded from timeline listings.
-func (s *SQLiteStore) ListMessages(limit int, beforeMsgID string) ([]model.Message, error) {
+func (s *SQLiteStore) ListMessages(channelID string, limit int, beforeMsgID string) ([]model.Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	channelID = model.NormalizeChannelID(channelID)
 	if limit <= 0 {
 		limit = -1
 	}
 
 	rows, err := s.db.Query(
-		`SELECT msg_id, author_device_id, author_name, author_seq, kind,
+		`SELECT msg_id, channel_id, author_device_id, author_name, author_seq, kind,
 		        text_body, blob_hash, target_msg_id, created_at
 		 FROM (
-		     SELECT m.msg_id, m.author_device_id, m.author_name, m.author_seq, m.kind,
+		     SELECT m.msg_id, m.channel_id, m.author_device_id, m.author_name, m.author_seq, m.kind,
 		            m.text_body, m.blob_hash, m.target_msg_id, m.created_at
 		     FROM messages m
-		     WHERE m.kind != ?
+		     WHERE m.channel_id = ?
+		       AND m.kind != ?
 		       AND NOT EXISTS (
 		           SELECT 1 FROM messages t
 		           WHERE t.kind = ? AND t.target_msg_id = m.msg_id
@@ -502,6 +839,7 @@ func (s *SQLiteStore) ListMessages(limit int, beforeMsgID string) ([]model.Messa
 		     LIMIT ?
 		 ) sub
 		 ORDER BY msg_id ASC`,
+		channelID,
 		string(model.MessageKindTombstone),
 		string(model.MessageKindTombstone),
 		beforeMsgID, beforeMsgID,
@@ -515,13 +853,14 @@ func (s *SQLiteStore) ListMessages(limit int, beforeMsgID string) ([]model.Messa
 	return s.scanAndHydrateMessagesLocked(rows)
 }
 
-// SearchMessages searches visible messages across text_body and file_name using FTS5,
+// SearchMessages searches visible messages in channelID across text_body and file_name using FTS5,
 // falling back to case-insensitive LIKE when the query contains FTS5 syntax characters
 // or yields no FTS5 token match. Results are ordered newest-first (msg_id DESC).
-func (s *SQLiteStore) SearchMessages(query string, limit int) ([]model.Message, error) {
+func (s *SQLiteStore) SearchMessages(channelID string, query string, limit int) ([]model.Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	channelID = model.NormalizeChannelID(channelID)
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, nil
@@ -530,22 +869,23 @@ func (s *SQLiteStore) SearchMessages(query string, limit int) ([]model.Message, 
 		limit = -1
 	}
 
-	msgs, err := s.searchMessagesFTSLocked(q, limit)
+	msgs, err := s.searchMessagesFTSLocked(channelID, q, limit)
 	if err == nil && len(msgs) > 0 {
 		return msgs, nil
 	}
 	// Gracefully fall back to LIKE on FTS syntax errors (e.g., quotes, operators, punctuation)
 	// or substring/punctuation queries that FTS5 tokenization does not match.
-	return s.searchMessagesLIKELocked(q, limit)
+	return s.searchMessagesLIKELocked(channelID, q, limit)
 }
 
-func (s *SQLiteStore) searchMessagesFTSLocked(q string, limit int) ([]model.Message, error) {
+func (s *SQLiteStore) searchMessagesFTSLocked(channelID string, q string, limit int) ([]model.Message, error) {
 	rows, err := s.db.Query(
-		`SELECT m.msg_id, m.author_device_id, m.author_name, m.author_seq, m.kind,
+		`SELECT m.msg_id, m.channel_id, m.author_device_id, m.author_name, m.author_seq, m.kind,
 		        m.text_body, m.blob_hash, m.target_msg_id, m.created_at
 		 FROM messages_fts f
 		 JOIN messages m ON m.msg_id = f.msg_id
 		 WHERE messages_fts MATCH ?
+		   AND m.channel_id = ?
 		   AND m.kind != ?
 		   AND NOT EXISTS (
 		       SELECT 1 FROM messages t
@@ -554,6 +894,7 @@ func (s *SQLiteStore) searchMessagesFTSLocked(q string, limit int) ([]model.Mess
 		 ORDER BY m.msg_id DESC
 		 LIMIT ?`,
 		q,
+		channelID,
 		string(model.MessageKindTombstone),
 		string(model.MessageKindTombstone),
 		limit,
@@ -566,14 +907,15 @@ func (s *SQLiteStore) searchMessagesFTSLocked(q string, limit int) ([]model.Mess
 	return s.scanAndHydrateMessagesLocked(rows)
 }
 
-func (s *SQLiteStore) searchMessagesLIKELocked(q string, limit int) ([]model.Message, error) {
+func (s *SQLiteStore) searchMessagesLIKELocked(channelID string, q string, limit int) ([]model.Message, error) {
 	pattern := "%" + escapeLIKE(q) + "%"
 	rows, err := s.db.Query(
-		`SELECT m.msg_id, m.author_device_id, m.author_name, m.author_seq, m.kind,
+		`SELECT m.msg_id, m.channel_id, m.author_device_id, m.author_name, m.author_seq, m.kind,
 		        m.text_body, m.blob_hash, m.target_msg_id, m.created_at
 		 FROM messages m
 		 LEFT JOIN file_blobs fb ON fb.blob_hash = m.blob_hash
-		 WHERE m.kind != ?
+		 WHERE m.channel_id = ?
+		   AND m.kind != ?
 		   AND NOT EXISTS (
 		       SELECT 1 FROM messages t
 		       WHERE t.kind = ? AND t.target_msg_id = m.msg_id
@@ -581,6 +923,7 @@ func (s *SQLiteStore) searchMessagesLIKELocked(q string, limit int) ([]model.Mes
 		   AND (m.text_body LIKE ? ESCAPE '\' OR COALESCE(fb.file_name, '') LIKE ? ESCAPE '\')
 		 ORDER BY m.msg_id DESC
 		 LIMIT ?`,
+		channelID,
 		string(model.MessageKindTombstone),
 		string(model.MessageKindTombstone),
 		pattern, pattern,
@@ -594,12 +937,13 @@ func (s *SQLiteStore) searchMessagesLIKELocked(q string, limit int) ([]model.Mes
 	return s.scanAndHydrateMessagesLocked(rows)
 }
 
-// MessagesAfterClock returns messages where author_seq > vc[author_device_id],
+// MessagesAfterClock returns messages in channelID where author_seq > vc[author_device_id],
 // ordered by msg_id ASC. Tombstone messages ARE included so deletes propagate across devices.
-func (s *SQLiteStore) MessagesAfterClock(vc model.VectorClock, limit int) ([]model.Message, error) {
+func (s *SQLiteStore) MessagesAfterClock(channelID string, vc model.VectorClock, limit int) ([]model.Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	channelID = model.NormalizeChannelID(channelID)
 	if limit <= 0 {
 		limit = -1
 	}
@@ -610,11 +954,13 @@ func (s *SQLiteStore) MessagesAfterClock(vc model.VectorClock, limit int) ([]mod
 	)
 
 	queryBuilder.WriteString(
-		`SELECT msg_id, author_device_id, author_name, author_seq, kind,
+		`SELECT msg_id, channel_id, author_device_id, author_name, author_seq, kind,
 		        text_body, blob_hash, target_msg_id, created_at
 		 FROM messages
-		 WHERE author_seq > `,
+		 WHERE channel_id = ?
+		   AND author_seq > `,
 	)
+	args = append(args, channelID)
 
 	if len(vc) == 0 {
 		queryBuilder.WriteString(`0`)
@@ -645,11 +991,18 @@ func (s *SQLiteStore) MessagesAfterClock(vc model.VectorClock, limit int) ([]mod
 	return s.scanAndHydrateMessagesLocked(rows)
 }
 
-func (s *SQLiteStore) VectorClock() (model.VectorClock, error) {
+func (s *SQLiteStore) VectorClock(channelID string) (model.VectorClock, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT author_device_id, MAX(author_seq) FROM messages GROUP BY author_device_id`)
+	channelID = model.NormalizeChannelID(channelID)
+	rows, err := s.db.Query(
+		`SELECT author_device_id, MAX(author_seq)
+		 FROM messages
+		 WHERE channel_id = ?
+		 GROUP BY author_device_id`,
+		channelID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -665,6 +1018,103 @@ func (s *SQLiteStore) VectorClock() (model.VectorClock, error) {
 		vc[devID] = maxSeq
 	}
 	return vc, rows.Err()
+}
+
+func (s *SQLiteStore) ChannelVectorClocks() (model.ChannelVectorClock, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.Query(
+		`SELECT channel_id, author_device_id, MAX(author_seq)
+		 FROM messages
+		 GROUP BY channel_id, author_device_id`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	cvc := make(model.ChannelVectorClock)
+	for rows.Next() {
+		var chID, devID string
+		var maxSeq uint64
+		if err := rows.Scan(&chID, &devID, &maxSeq); err != nil {
+			return nil, err
+		}
+		chID = model.NormalizeChannelID(chID)
+		if cvc[chID] == nil {
+			cvc[chID] = make(model.VectorClock)
+		}
+		cvc[chID][devID] = maxSeq
+	}
+	return cvc, rows.Err()
+}
+
+func (s *SQLiteStore) DeleteMessagesByChannel(channelID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	channelID = model.NormalizeChannelID(channelID)
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(
+		`DELETE FROM messages_fts WHERE msg_id IN (SELECT msg_id FROM messages WHERE channel_id = ?)`,
+		channelID,
+	); err != nil {
+		return fmt.Errorf("delete channel fts: %w", err)
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM messages WHERE channel_id = ?`,
+		channelID,
+	); err != nil {
+		return fmt.Errorf("delete channel messages: %w", err)
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) BlobChannelIDs(blobHash string) ([]string, error) {
+	if blobHash == "" {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.Query(
+		`SELECT DISTINCT m.channel_id
+		 FROM messages m
+		 WHERE m.blob_hash = ?
+		   AND m.kind != ?
+		   AND NOT EXISTS (
+		       SELECT 1 FROM messages t
+		       WHERE t.kind = ? AND t.target_msg_id = m.msg_id
+		   )
+		 ORDER BY m.channel_id ASC`,
+		blobHash,
+		string(model.MessageKindTombstone),
+		string(model.MessageKindTombstone),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var raw []string
+	for rows.Next() {
+		var chID string
+		if err := rows.Scan(&chID); err != nil {
+			return nil, err
+		}
+		raw = append(raw, model.NormalizeChannelID(chID))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return normalizeUniqueSortedStrings(raw), nil
 }
 
 // --- File Blobs & Transfers ---
@@ -921,18 +1371,47 @@ func scanDevice(sc scanner) (model.Device, error) {
 	return dev, nil
 }
 
+func scanChannel(sc scanner) (model.Channel, error) {
+	var (
+		ch          model.Channel
+		isDefault   int
+		membersJSON []byte
+		deleted     int
+	)
+	err := sc.Scan(
+		&ch.ChannelID, &ch.Name, &isDefault, &membersJSON, &deleted, &ch.CreatedAt, &ch.UpdatedAt,
+	)
+	if err != nil {
+		return model.Channel{}, err
+	}
+	ch.ChannelID = model.NormalizeChannelID(ch.ChannelID)
+	ch.IsDefault = isDefault != 0
+	ch.Deleted = deleted != 0
+	if len(membersJSON) > 0 {
+		var members []string
+		if err := json.Unmarshal(membersJSON, &members); err != nil {
+			return model.Channel{}, fmt.Errorf("unmarshal channel members: %w", err)
+		}
+		ch.Members = normalizeUniqueSortedStrings(members)
+	} else {
+		ch.Members = []string{}
+	}
+	return ch, nil
+}
+
 func scanMessage(sc scanner) (model.Message, error) {
 	var (
 		msg  model.Message
 		kind string
 	)
 	err := sc.Scan(
-		&msg.MsgID, &msg.AuthorDeviceID, &msg.AuthorName, &msg.AuthorSeq, &kind,
+		&msg.MsgID, &msg.ChannelID, &msg.AuthorDeviceID, &msg.AuthorName, &msg.AuthorSeq, &kind,
 		&msg.TextBody, &msg.BlobHash, &msg.TargetMsgID, &msg.CreatedAt,
 	)
 	if err != nil {
 		return model.Message{}, err
 	}
+	msg.ChannelID = model.NormalizeChannelID(msg.ChannelID)
 	msg.Kind = model.MessageKind(kind)
 	return msg, nil
 }
@@ -1045,6 +1524,26 @@ func mergeUniqueStrings(existing, added []string) []string {
 			out = append(out, s)
 		}
 	}
+	return out
+}
+
+func normalizeUniqueSortedStrings(items []string) []string {
+	if len(items) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	sort.Strings(out)
 	return out
 }
 
