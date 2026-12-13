@@ -97,6 +97,9 @@ func (a *App) renderTVView(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) 
 	}
 
 	a.tv.nav.beginFrame()
+	// A new section (or another channel's timeline) must not inherit the
+	// previous page's remembered content focus.
+	a.tv.nav.SetContentScope(fmt.Sprintf("%d:%s", a.tv.section, snap.ActiveChannelID))
 
 	root := mygoui.Box(c.Key("tv-root")).
 		Fill().
@@ -499,7 +502,7 @@ func (a *App) renderTVToast(c *mygoui.Context, snap ViewSnapshot, p *zenPalette)
 		Absolute().
 		Left(0).
 		Right(0).
-		Bottom(tvHintBarH+58).
+		Bottom(tvHintBarH + 58).
 		Justify(mygoui.Center).
 		PassThrough().
 		Children(func() {

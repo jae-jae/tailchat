@@ -63,6 +63,7 @@ type tvNav struct {
 	zoneBeforeOverlay tvGroup
 
 	prefer string // content entry key when content has no remembered focus
+	scope  string // what the content area shows (SetContentScope)
 
 	items []tvItem // items of the last finished frame
 	cur   []tvItem // items registered in the frame being built
@@ -86,6 +87,21 @@ func (n *tvNav) Item(g tvGroup, key string, row, col int, onSelect func()) bool 
 // PreferContent names the content item that Right from the rail enters when
 // the content has no remembered focus (e.g. the newest message).
 func (n *tvNav) PreferContent(key string) { n.prefer = key }
+
+// SetContentScope names what the content area shows (e.g. the section). When
+// it changes, the remembered content focus belongs to another page and is
+// forgotten, so the new page is entered at its preferred/first item.
+func (n *tvNav) SetContentScope(scope string) {
+	if scope == n.scope {
+		return
+	}
+	n.scope = scope
+	n.has[tvGroupContent] = false
+	if n.zone == tvGroupContent {
+		// Keep the zone: the new page's entry item is picked at endFrame.
+		n.moved = true
+	}
+}
 
 // endFrame commits the frame's items, re-validates the focus against them
 // and reports whether the focus changed (the caller then redraws).

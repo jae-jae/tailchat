@@ -183,3 +183,31 @@ func TestTVNavFocusExplicit(t *testing.T) {
 		t.Fatalf("explicit focus: zone=%v key=%q", n.Zone(), n.FocusedKey())
 	}
 }
+
+func TestTVNavContentScopeChangeForgetsContentFocus(t *testing.T) {
+	var n tvNav
+	frame := func(scope string, keys []string, prefer string) {
+		n.beginFrame()
+		n.SetContentScope(scope)
+		n.Item(tvGroupRail, "rail-0", 0, 0, nil)
+		for i, k := range keys {
+			n.Item(tvGroupContent, k, i, 0, nil)
+		}
+		if prefer != "" {
+			n.PreferContent(prefer)
+		}
+		n.endFrame()
+	}
+	frame("channels", []string{"ch-a", "ch-b"}, "")
+	n.Move(tvRight)
+	if got := n.FocusedKey(); got != "ch-a" {
+		t.Fatalf("channels entry got %q", got)
+	}
+	n.Move(tvLeft)
+	// Section switches to messages: the channels focus must not leak in.
+	frame("messages", []string{"m1", "m2", "m3"}, "m3")
+	n.Move(tvRight)
+	if got := n.FocusedKey(); got != "m3" {
+		t.Fatalf("after scope change Right entered %q, want preferred m3", got)
+	}
+}
