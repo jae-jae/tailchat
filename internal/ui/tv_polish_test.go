@@ -343,3 +343,28 @@ func TestTVComposerEditingKeepsNewestVisibleWhenIMEShrinksWindow(t *testing.T) {
 		t.Fatalf("newest message slid under the composer: msg=%+v composer=%+v", r, comp)
 	}
 }
+
+// Hint bar copy follows the section: Devices content must not talk about
+// browsing messages or playing media.
+func TestTVHintBarFollowsSection(t *testing.T) {
+	app, _, tester := newSeededTVTestApp(t, true, func(api *mockAppAPI) {
+		seedTVDevices(api)
+	})
+	app.tv.section = tvSectionDevices
+	tester.Frame()
+	tvPress(tester, mygoui.KeyRight)
+	if tester.HasText("浏览消息") || tester.HasText("打开 / 播放") {
+		t.Fatalf("Devices hint bar shows Messages hints: %v", tester.Texts())
+	}
+	if !tester.HasText("确认") {
+		t.Fatalf("Devices hint bar should offer OK 确认: %v", tester.Texts())
+	}
+
+	app.tv.section = tvSectionMessages
+	tester.Frame()
+	tvPress(tester, mygoui.KeyLeft)
+	tvPress(tester, mygoui.KeyRight)
+	if !tester.HasText("浏览消息") {
+		t.Fatalf("Messages hint bar should keep 浏览消息: %v", tester.Texts())
+	}
+}

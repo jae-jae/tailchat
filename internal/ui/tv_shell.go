@@ -402,12 +402,18 @@ func (a *App) renderTVHintBar(c *mygoui.Context, snap ViewSnapshot, p *zenPalett
 			{"Enter", tvText(loc, "Send", "发送")},
 			{tvText(loc, "Back", "返回"), tvText(loc, "Cancel", "取消输入")},
 		}
-	case a.tv.nav.Zone() == tvGroupContent:
+	case a.tv.nav.Zone() == tvGroupContent && a.tv.section == tvSectionMessages:
 		hints = []tvHintItem{
 			{"↑↓", tvText(loc, "Browse", "浏览消息")},
 			{"←", tvText(loc, "Menu", "菜单")},
 			{"→", tvText(loc, "Actions", "操作按钮")},
-			{"OK", tvText(loc, "Open / Play", "打开 / 播放")},
+			{"OK", tvText(loc, "Copy / Open", "复制 / 打开")},
+			{tvText(loc, "Back", "返回"), tvText(loc, "To menu", "回到菜单")},
+		}
+	case a.tv.nav.Zone() == tvGroupContent:
+		hints = []tvHintItem{
+			{"↑↓←→", tvText(loc, "Move", "移动")},
+			{"OK", tvText(loc, "Confirm", "确认")},
 			{tvText(loc, "Back", "返回"), tvText(loc, "To menu", "回到菜单")},
 		}
 	default:

@@ -11,6 +11,7 @@ Built with [**MyGo**](https://github.com/egoist/mygo) GPU-native UI · [**Tailsc
 [![Release](https://img.shields.io/github/v/release/jae-jae/tailchat?color=0A84FF)](https://github.com/jae-jae/tailchat/releases/latest)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20%26%20iPadOS-0D96F6?logo=apple&logoColor=white)](https://apps.apple.com/app/id6845945222)
 [![Android](https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white)](https://github.com/jae-jae/tailchat/releases/latest)
+[![Android TV](https://img.shields.io/badge/Android%20TV-APK-3DDC84?logo=android&logoColor=white)](#android-tv)
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![UI](https://img.shields.io/badge/UI-MyGo%20GPU%20Native-2563EB)](#highlights)
 [![Transport](https://img.shields.io/badge/Transport-Tailscale%20Tailcat-0F172A)](#highlights)
@@ -34,6 +35,7 @@ English | [简体中文](README.zh-CN.md)
 - **Resumable Large-File Transfers & Rich Media Previews**: 1 MiB BLAKE3 content-addressed chunks with persistent bitmaps and automatic CAS reclamation — pause, resume, cancel, rate-limit, and pull concurrently across multiple online peers. Includes inline image thumbnails with fullscreen lightbox, inline audio playback, custom download folder, and one-click **Show in Folder**.
 - **Pure-Go GPU-Native Client (Light/Dark & Bilingual)**: Zero Electron / WebView overhead. Features **Zen Popover (Light)** and **Zen Slate (Dark)** themes with `System / Light / Dark` live preview, auto-detected **English / 简体中文** UI, Floating Capsule composer, 4-tab Settings, platform-native window chrome (macOS traffic lights; two-tier `32px` titlebar + `48px` toolbar on Windows & Linux), system tray, global `Cmd/Ctrl+Shift+T` hotkey, drag-and-drop / clipboard paste, and SQLite WAL + FTS5 full-text search.
 - **Signed Auto-Updater & Multi-Platform Releases**: Built-in signed in-app updater with delta updates and release notes (`Settings → About`), plus SHA-256 verified in-app Android APK updates and automated releases for Android, macOS, Windows, Linux, and headless nodes.
+- **Android TV, Built for the Remote**: The same universal APK switches to a TV UI on Android TV and Android-based smart TVs / boxes — left navigation rail, chronological timeline, clear focus ring, and an on-screen hint bar for every remote key. Photos, videos, and files from your phone or computer land on the big screen; pair by scanning the TV's QR code with your phone. See [Android TV](#android-tv).
 - **Headless Always-On Node & Mobile Extensions**: Ships with `tailchat-headless` for NAS / Mac mini / VPS caching, plus an Android foreground-service/share plugin and a pure-Swift iOS Share Extension.
 
 ## Screenshots
@@ -61,6 +63,33 @@ English | [简体中文](README.zh-CN.md)
   </tr>
 </table>
 
+## Android TV
+
+The universal Android APK detects a TV automatically (Android TV / leanback devices, including Android-compatible smart screens) and switches to a UI redesigned for the remote: a left rail (**Messages · Channels · Devices · Pair Device · Settings**), a chronological message timeline, and a bottom hint bar showing what each key does. It also shows up in the TV launcher.
+
+<table>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/screenshots/tv-messages-en.png" alt="TailChat on Android TV: message timeline with photos, a text message with Copy, and a PDF receiving, focus ring on a photo" width="100%" /><br />
+      <sub><b>Timeline for the remote: D-pad to browse, OK to open / copy, → for actions</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/tv-pair-en.png" alt="Android TV pairing page with QR code and three steps" width="100%" /><br />
+      <sub><b>No camera needed: scan the TV's QR code with your phone</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/tv-devices-en.png" alt="Android TV devices page listing paired devices with connection paths" width="100%" /><br />
+      <sub><b>Paired devices, connection paths & latency</b></sub>
+    </td>
+  </tr>
+</table>
+
+- **Install**: download `TailChat-<version>-android-tv.apk` (identical to the universal APK) from [GitHub Releases](https://github.com/jae-jae/tailchat/releases/latest) and sideload it with a USB drive + file manager or `adb install`, allowing *Install unknown apps* when prompted.
+- **Pair**: open **Pair Device** on the TV and scan the QR code from TailChat on a paired phone or computer (or enter a pairing code).
+- **Use**: photos and videos open fullscreen with slideshow; files download with progress, and downloaded APKs open the system installer automatically; send text with the system keyboard; press **OK** on a text message to copy it.
+
 ## Download & Quick Start
 
 ### Download Prebuilt Packages
@@ -71,6 +100,7 @@ Grab the latest signed desktop, Android APK, and headless binaries from [**GitHu
 | --- | --- | --- |
 | **iOS / iPadOS** | iPhone & iPad (`iOS 17+`) | [**App Store**](https://apps.apple.com/app/id6845945222) |
 | **Android** | Universal (`Android 8.0+`) | [`.apk` (GitHub Releases)](https://github.com/jae-jae/tailchat/releases/latest) |
+| **Android TV** | Universal (`Android 8.0+`, TV / leanback) | [`-android-tv.apk` (GitHub Releases)](https://github.com/jae-jae/tailchat/releases/latest) · same APK, sideload |
 | **macOS** | `arm64`, `amd64` | `.dmg`, `.tar.gz` |
 | **Windows** | `amd64`, `arm64` | `-setup.exe` installer, portable `.zip` |
 | **Linux** | `amd64`, `arm64` | `.deb`, `.rpm`, `.tar.gz` |

@@ -11,6 +11,7 @@
 [![Release](https://img.shields.io/github/v/release/jae-jae/tailchat?color=0A84FF)](https://github.com/jae-jae/tailchat/releases/latest)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20%26%20iPadOS-0D96F6?logo=apple&logoColor=white)](https://apps.apple.com/app/id6845945222)
 [![Android](https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white)](https://github.com/jae-jae/tailchat/releases/latest)
+[![Android TV](https://img.shields.io/badge/Android%20TV-APK-3DDC84?logo=android&logoColor=white)](#安卓-tv-版)
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![UI](https://img.shields.io/badge/UI-MyGo%20GPU%20Native-2563EB)](#核心特性)
 [![Transport](https://img.shields.io/badge/Transport-Tailscale%20Tailcat-0F172A)](#核心特性)
@@ -34,6 +35,7 @@
 - **大文件分块断点续传 & 富媒体预览**：1 MiB BLAKE3 内容寻址分块 + 持久化位图与自动空间回收，支持暂停/恢复/取消、限速及多台在线设备并发拉取；内置图片缩略图与全屏灯箱预览、音频内联播放、自定义下载目录以及一键「打开所在目录」。
 - **纯 Go GPU 原生客户端（日夜间主题 & 双语）**：零 Electron / 零 WebView 开销；支持 **Zen Popover（浅色）** 与 **Zen Slate（深色）** 主题及 `跟随系统 / 浅色 / 深色` 实时预览、系统语言自动识别（中英双语）、悬浮胶囊输入栏、4 分类设置弹窗、跨平台原生顶栏适配（macOS 单行交通灯；Windows & Linux 采用独立 `32px` 标题栏 + `48px` 全宽工具栏），并集成系统托盘、`Cmd/Ctrl+Shift+T` 全局唤出、拖拽/粘贴发送与 SQLite WAL + FTS5 全文检索。
 - **签名自动更新 & 多平台安装包**：内置带签名校验与增量补丁的应用内更新（`设置 → 关于`）及 Android 应用内 SHA-256 校验 APK 更新，配合 GitHub Releases 自动发布 Android、macOS、Windows、Linux 与无头节点安装包。
+- **安卓 TV 版，为遥控器重新设计**：同一个通用 APK 装到 Android TV 或安卓兼容的智能电视 / 盒子上，会自动切换为 TV 界面——左侧导航栏 + 时间线、醒目的焦点框、底部按键提示栏。手机和电脑发来的照片、视频、文件直接上大屏；用手机扫电视上的二维码即可配对。详见 [安卓 TV 版](#安卓-tv-版)。
 - **无头节点 & 移动端扩展**：提供零 UI 的 `tailchat-headless` 常驻节点（适合 NAS / Mac mini / VPS），以及 Android 前台保活/分享插件与纯 Swift iOS Share Extension。
 
 ## 界面预览
@@ -61,6 +63,33 @@
   </tr>
 </table>
 
+## 安卓 TV 版
+
+通用 Android APK 会自动识别电视（Android TV / Leanback 设备，以及安卓兼容的智能电视），切换为专为遥控器设计的界面：左侧导航栏（**消息 · 频道 · 设备 · 配对新设备 · 设置**）、按时间排列的消息流，底部提示栏告诉你每个按键的作用；应用也会出现在电视桌面。
+
+<table>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/screenshots/tv-messages-zh.png" alt="TailChat 安卓 TV 版：消息时间线，含照片、可复制的文本消息与正在接收的 PDF，焦点框停在照片上" width="100%" /><br />
+      <sub><b>为遥控器设计的消息流：方向键浏览，OK 打开 / 复制，→ 进入操作按钮</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/tv-pair-zh.png" alt="安卓 TV 配对页：二维码与三步说明" width="100%" /><br />
+      <sub><b>电视无需摄像头：用手机扫电视上的二维码配对</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/tv-devices-zh.png" alt="安卓 TV 设备页：已配对设备、连接路径与延迟" width="100%" /><br />
+      <sub><b>已配对设备、连接路径与延迟一目了然</b></sub>
+    </td>
+  </tr>
+</table>
+
+- **安装**：在 [GitHub Releases](https://github.com/jae-jae/tailchat/releases/latest) 下载 `TailChat-<版本>-android-tv.apk`（与通用 APK 完全相同），用 U 盘 + 文件管理器或 `adb install` 侧载安装，按提示允许「安装未知应用」。
+- **配对**：在电视上打开「配对新设备」，用已配对的手机或电脑上的 TailChat 扫码（也可输入配对码）。
+- **使用**：照片、视频全屏查看并支持幻灯片；文件带进度下载，下载好的 APK 会自动拉起系统安装；可用系统输入法发送文字；在文本消息上按 **OK** 即可复制。
+
 ## 下载与快速开始
 
 ### 直接下载安装包
@@ -71,6 +100,7 @@
 | --- | --- | --- |
 | **iOS / iPadOS** | iPhone / iPad（`iOS 17+`） | [**App Store 下载**](https://apps.apple.com/app/id6845945222) |
 | **Android** | 通用架构（`Android 8.0+`） | [**`.apk` 安装包（GitHub Releases）**](https://github.com/jae-jae/tailchat/releases/latest) |
+| **安卓 TV** | 通用架构（`Android 8.0+`，TV / Leanback） | [**`-android-tv.apk`（GitHub Releases）**](https://github.com/jae-jae/tailchat/releases/latest) · 同一 APK，侧载安装 |
 | **macOS** | `arm64`, `amd64` | `.dmg`, `.tar.gz` |
 | **Windows** | `amd64`, `arm64` | `-setup.exe` 安装程序, 绿色 `.zip` |
 | **Linux** | `amd64`, `arm64` | `.deb`, `.rpm`, `.tar.gz` |
