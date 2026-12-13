@@ -150,6 +150,11 @@ type App struct {
 	// Mobile-exclusive layout & interactive state (iOS Liquid Glass / Android Frosted).
 	mobile mobileState
 
+	// Android TV 10-foot UI state (tv_types.go) and TV detection.
+	tv       tvState
+	tvDetect tvDetection
+	detectTV func(ctx context.Context) (bool, error)
+
 	// Platform integration hooks (overridable in headless tests).
 	runAsync           func(fn func())
 	scanQRCode         func(ctx context.Context) (string, error)
@@ -687,6 +692,18 @@ func (a *App) renderViewWithMobileTab(c *mygoui.Context, fixedTab int) {
 	a.appearanceMu.Unlock()
 	if notifyAppearance != nil {
 		notifyAppearance(themePref, dark)
+	}
+
+	a.ensureTVDetection()
+	if a.tvDetectionPending() {
+		// Android, not yet known whether this is a TV: draw only the background
+		// so the phone UI never flashes on a TV (bounded by a 2s timeout).
+		mygoui.Column(c).Grow(1).Background(p.Bg)
+		return
+	}
+	if a.isTVMode() {
+		a.renderTVView(c, snap, p)
+		return
 	}
 
 	if a.isMobileMode() {

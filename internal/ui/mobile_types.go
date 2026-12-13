@@ -127,6 +127,9 @@ func (a *App) resolvedMobileStyle() MobileStyle {
 	if a.mobile.styleOverride != MobileStyleAuto {
 		return a.mobile.styleOverride
 	}
+	if a.tvDetected() {
+		return MobileStyleAndroidTV
+	}
 	switch runtime.GOOS {
 	case "ios":
 		return MobileStyleIOSGlass
@@ -146,7 +149,8 @@ func (a *App) isMobileMode() bool {
 // isAndroidUpdateUI reports whether Android-only in-app update UI should be rendered.
 // iOS updates are strictly distributed via the App Store and must never render self-update UI.
 func (a *App) isAndroidUpdateUI() bool {
-	return a.resolvedMobileStyle() == MobileStyleAndroidFrosted
+	s := a.resolvedMobileStyle()
+	return s == MobileStyleAndroidFrosted || s == MobileStyleAndroidTV
 }
 
 // openMobileChannelSheet opens the mobile channel switcher & creator bottom sheet.
