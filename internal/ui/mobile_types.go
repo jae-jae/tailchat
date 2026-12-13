@@ -60,12 +60,10 @@ type mobileState struct {
 	channelSheetErr        string
 	channelSheetBusy       bool
 
-	// Mobile Devices segmented channel membership state.
-	devicesViewMode        int // 0 = This Channel, 1 = All Devices
-	devicesViewInit        bool
-	devicesViewLastChannel string
-	channelMemberErr       string
-	channelMemberBusy      bool
+	// Mobile Devices channel membership state.
+	channelMemberErr  string
+	channelMemberBusy map[string]bool // device IDs with a join/leave in flight
+	revokeConfirmID   string          // device whose 取消配对 awaits confirmation
 
 	refreshState    mygoui.RefreshState
 	scrollState     mygoui.ScrollState
@@ -88,7 +86,7 @@ type mobileState struct {
 	pendingChActionDone bool
 	pendingChActionKind string
 	pendingChActionErr  string
-	pendingChMemberDone bool
+	pendingChMemberDone []string // device IDs whose join/leave finished
 	pendingChMemberErr  string
 
 	// Mobile settings draft & inline device-name editor state.
@@ -168,7 +166,7 @@ func (a *App) openMobileChannelSheet() {
 // automatically targeting the active custom channel when opened from This Channel mode.
 func (a *App) openMobileQRSheet(tab int) {
 	targetChID := model.DefaultChannelID
-	if a.mobile.devicesViewMode == 0 && a.state != nil {
+	if a.state != nil {
 		if activeID := model.NormalizeChannelID(a.state.ActiveChannelID()); activeID != model.DefaultChannelID {
 			targetChID = activeID
 		}
@@ -246,8 +244,8 @@ func (a *App) drainMobileAsync() {
 	}
 	chMemDone := a.mobile.pendingChMemberDone
 	chMemErr := a.mobile.pendingChMemberErr
-	if chMemDone {
-		a.mobile.pendingChMemberDone = false
+	if len(chMemDone) > 0 {
+		a.mobile.pendingChMemberDone = nil
 		a.mobile.pendingChMemberErr = ""
 	}
 	a.asyncMu.Unlock()
@@ -292,8 +290,10 @@ func (a *App) drainMobileAsync() {
 		}
 	}
 
-	if chMemDone {
-		a.mobile.channelMemberBusy = false
+	if len(chMemDone) > 0 {
+		for _, id := range chMemDone {
+			delete(a.mobile.channelMemberBusy, id)
+		}
 		a.mobile.channelMemberErr = chMemErr
 	}
 
@@ -406,10 +406,12 @@ type mobileStrings struct {
 	RenameChannelTitle    string
 	DeleteChannel         string
 	MemberCount           func(n int) string
-	DevicesTabThisChannel string
-	DevicesTabAll         string
-	ChannelMemberIn       string
+	NotInChannelF         string
 	ChannelMemberAdd      string
+	ChannelMemberAdding   string
+	RemoveFromChannel     string
+	UnpairDevice          string
+	UnpairConfirm         string
 	ClearChannelTitleF    string
 	ClearChannelSubF      string
 	ConfirmClearChannelF  string
@@ -481,10 +483,12 @@ func mobileTR(loc Locale) mobileStrings {
 			MemberCount: func(n int) string {
 				return itoaSmall(n) + " 台设备"
 			},
-			DevicesTabThisChannel: "本频道成员",
-			DevicesTabAll:         "全部设备",
-			ChannelMemberIn:       "已加入",
+			NotInChannelF:         "未加入本频道 · %d",
 			ChannelMemberAdd:      "加入",
+			ChannelMemberAdding:   "加入中…",
+			RemoveFromChannel:     "移出本频道",
+			UnpairDevice:          "取消配对",
+			UnpairConfirm:         "确认取消配对",
 			ClearChannelTitleF:    "清空「%s」的记录",
 			ClearChannelSubF:      "清空「%s」的聊天记录（保留本地文件）",
 			ConfirmClearChannelF:  "确认清空「%s」",
@@ -557,10 +561,12 @@ func mobileTR(loc Locale) mobileStrings {
 			}
 			return itoaSmall(n) + " members"
 		},
-		DevicesTabThisChannel: "This Channel",
-		DevicesTabAll:         "All Devices",
-		ChannelMemberIn:       "In Channel",
+		NotInChannelF:         "Not in this channel · %d",
 		ChannelMemberAdd:      "Add",
+		ChannelMemberAdding:   "Adding…",
+		RemoveFromChannel:     "Remove from channel",
+		UnpairDevice:          "Unpair",
+		UnpairConfirm:         "Confirm unpair",
 		ClearChannelTitleF:    "Clear \"%s\" History",
 		ClearChannelSubF:      "Clear \"%s\" history (keeps local files)",
 		ConfirmClearChannelF:  "Clear #%s History",

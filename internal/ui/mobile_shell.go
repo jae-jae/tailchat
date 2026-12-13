@@ -440,7 +440,8 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 					a.mobile.swipeBackOffset = mygoui.Point{}
 					a.mobile.channelMemberErr = ""
 					a.devicesErr = ""
-					a.initMobileDevicesModeForChannel(snap.ActiveChannelID)
+					a.expandedDeviceID = ""
+					a.mobile.revokeConfirmID = ""
 					a.mobile.activeTab = mobileTabDevices
 				}
 
