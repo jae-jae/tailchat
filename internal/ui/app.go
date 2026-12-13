@@ -171,6 +171,12 @@ type App struct {
 	openLocalPath      func(path string) error
 	showInFolder       func(path string) error
 	openExternalURL    func(url string) error
+	// installAPK launches Android's package installer for a local APK; nil
+	// off Android, where APKs open like any other file.
+	installAPK func(ctx context.Context, apkPath string) (needsPermission bool, err error)
+	// pendingAPKInstalls holds blob hashes of APKs the user chose to
+	// download; each launches the installer once when its download is done.
+	pendingAPKInstalls map[string]bool
 }
 
 // NewApp constructs a TailChat UI controller bound to state.
@@ -236,6 +242,9 @@ func NewApp(state *State) *App {
 	}
 	a.openExternalURL = func(url string) error {
 		return mygo.Shell.OpenExternal(url)
+	}
+	if apkInstallGOOS == "android" {
+		a.installAPK = mobilebridge.InstallAPK
 	}
 	return a
 }
@@ -677,6 +686,7 @@ func (a *App) renderViewWithMobileTab(c *mygoui.Context, fixedTab int) {
 	a.drainPendingAsync()
 
 	snap := a.state.Snapshot()
+	a.launchCompletedAPKInstalls(snap)
 	themePref, dark := a.effectiveTheme(snap)
 	c.SetTheme(zenTheme(dark))
 	p := zenPal(c)
@@ -2428,6 +2438,7 @@ func (a *App) startDownload(blobHash string, fileSize int64) {
 		return
 	}
 	a.state.MarkTransferStarting(blobHash, fileSize)
+	a.markAPKAutoInstall(blobHash)
 	a.dispatchAsync(func() {
 		_ = a.state.DownloadFile(context.Background(), blobHash)
 	})
@@ -2660,6 +2671,10 @@ func (a *App) resolveFilePath(fb *model.FileBlob) (string, error) {
 
 func (a *App) openFileDirectly(fb *model.FileBlob) {
 	if fb == nil {
+		return
+	}
+	if a.canInstallAPK(fb) {
+		a.installAPKFile(fb)
 		return
 	}
 	fbCopy := *fb

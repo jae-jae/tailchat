@@ -60,12 +60,17 @@ func (a *App) renderTVMessages(c *mygoui.Context, snap ViewSnapshot, p *zenPalet
 	}
 
 	var tailID string
+	tailMine := false
 	if len(visible) > 0 {
-		tailID = visible[len(visible)-1].MsgID
+		tail := visible[len(visible)-1]
+		tailID = tail.MsgID
+		tailMine = snap.Identity.DeviceID != "" && tail.AuthorDeviceID == snap.Identity.DeviceID
 	}
 	if tailID != "" {
 		nearBottom := st.timelineScroll.MaxY <= 0 || (st.timelineScroll.MaxY-st.timelineScroll.Y) < 160
-		if !st.scrolledInit || (tailID != st.lastTailID && nearBottom) {
+		// A new message from another device only follows the bottom when the
+		// user is already there; one this TV just sent always shows.
+		if !st.scrolledInit || (tailID != st.lastTailID && (nearBottom || tailMine)) {
 			st.timelineScroll.Y = math.MaxFloat32
 			st.scrolledInit = true
 		}
@@ -256,11 +261,17 @@ func (a *App) renderTVMessageRow(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 				Grow(1).
 				MinWidth(0).
 				Wrap()
-			if url := tvExtractSingleURL(msg.TextBody); url != "" {
-				a.renderTVActionButton(c, p, row, 1, "tv-open-url-"+msg.MsgID, iconExternalLink, tvText(loc, "Open Link", "打开链接"), false, func() {
-					a.triggerOpenExternalURL(url)
+			body := msg.TextBody
+			mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).Shrink(0).Children(func() {
+				a.renderTVActionButton(c, p, row, 1, "tv-copy-"+msg.MsgID, iconCopy, tvText(loc, "Copy", "复制"), false, func() {
+					a.tvCopyText(body)
 				})
-			}
+				if url := tvExtractSingleURL(body); url != "" {
+					a.renderTVActionButton(c, p, row, 2, "tv-open-url-"+msg.MsgID, iconExternalLink, tvText(loc, "Open Link", "打开链接"), false, func() {
+						a.triggerOpenExternalURL(url)
+					})
+				}
+			})
 
 		case model.MessageKindFile:
 			a.renderTVFileRowContent(c, snap, p, msg, row)
@@ -271,12 +282,13 @@ func (a *App) renderTVMessageRow(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 func (a *App) tvCardSelectAction(snap ViewSnapshot, msg model.Message, cardKey string) func() {
 	switch msg.Kind {
 	case model.MessageKindText:
-		if url := tvExtractSingleURL(msg.TextBody); url != "" {
-			return func() {
-				a.triggerOpenExternalURL(url)
-			}
+		if msg.TextBody == "" {
+			return nil
 		}
-		return nil
+		body := msg.TextBody
+		return func() {
+			a.tvCopyText(body)
+		}
 	case model.MessageKindFile:
 		fb := msg.File
 		if fb == nil {
@@ -628,6 +640,12 @@ func (a *App) renderTVTransferActionButtons(
 				})
 			})
 
+		case a.canInstallAPK(fb):
+			fbCopy := *fb
+			a.renderTVActionButton(c, p, row, 1, "tv-install-"+msg.MsgID, iconDownload, tvText(loc, "Install", "安装"), true, func() {
+				a.installAPKFile(&fbCopy)
+			})
+
 		default:
 			fbCopy := *fb
 			a.renderTVActionButton(c, p, row, 1, "tv-open-"+msg.MsgID, iconFolderOpen, t.OpenFile, false, func() {
@@ -796,6 +814,19 @@ func (a *App) tvSubmitComposer() {
 	a.dispatchAsync(func() {
 		_ = a.state.SendText(context.Background(), text)
 	})
+}
+
+// tvCopyText copies a message's text and confirms it with a toast.
+func (a *App) tvCopyText(text string) {
+	if a.writeClipboardText == nil {
+		return
+	}
+	loc := a.state.Locale()
+	if err := a.writeClipboardText(text, false); err != nil {
+		a.state.SetToast(tr(loc).CopyFailedPref+err.Error(), true)
+		return
+	}
+	a.state.SetToast(tvText(loc, "Text copied to clipboard", "文本已复制到剪贴板"), false)
 }
 
 func tvExtractSingleURL(text string) string {

@@ -286,15 +286,17 @@ func TestTVTimelineNavigationActionsAndComposer(t *testing.T) {
 		t.Fatalf("expected openLocalPath called once for video, got %v", openedPaths)
 	}
 
-	// OK on link-only text message opens external URL.
-	app.tv.nav.Focus(tvGroupContent, "tv-msg-msg-link")
+	// Open Link (after Copy) on a link-only text message opens the URL.
+	app.tv.nav.Focus(tvGroupContent, "tv-open-url-msg-link")
 	tester.Frame()
 	tvPress(tester, mygoui.KeyEnter)
 	if len(openedURLs) != 1 || openedURLs[0] != "https://movie.douban.com/subject/36081094/" {
 		t.Fatalf("expected external URL opened, got %v", openedURLs)
 	}
 
-	// Left from content card returns to rail.
+	// Left twice (Copy, then the card) and once more returns to rail.
+	tvPress(tester, mygoui.KeyLeft)
+	tvPress(tester, mygoui.KeyLeft)
 	tvPress(tester, mygoui.KeyLeft)
 	if app.tv.nav.Zone() != tvGroupRail {
 		t.Fatalf("Left from content card must return to rail, got zone=%v", app.tv.nav.Zone())
