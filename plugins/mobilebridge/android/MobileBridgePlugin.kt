@@ -11,14 +11,22 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.View
+import android.view.ViewTreeObserver
 import android.view.Window
+import androidx.activity.OnBackPressedCallback
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Collections
 import java.util.UUID
+import java.util.WeakHashMap
 
 /**
  * MyGo native plugin bridging Android TransferForegroundService and ShareReceiverActivity
@@ -26,8 +34,13 @@ import java.util.UUID
  */
 class MobileBridgePlugin : MyGoPlugin {
 
+    private val layoutWatchedActivities =
+        Collections.newSetFromMap(WeakHashMap<MyGoActivity, Boolean>())
+    private val backHookedActivities =
+        Collections.newSetFromMap(WeakHashMap<MyGoActivity, Boolean>())
+
     init {
-        registerTvKeyRemap()
+        registerTvSupport()
     }
 
     companion object {
@@ -198,7 +211,7 @@ class MobileBridgePlugin : MyGoPlugin {
             "isTV" -> {
                 val tv = isTvDevice(ctx)
                 if (tv) {
-                    installTvKeyRemap(PluginHost.activity)
+                    installTvSupport(PluginHost.activity, registerBackCallback = true)
                 }
                 reply.success(JSONObject().apply { put("tv", tv) })
             }
@@ -215,7 +228,7 @@ class MobileBridgePlugin : MyGoPlugin {
         return context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
     }
 
-    private fun registerTvKeyRemap() {
+    private fun registerTvSupport() {
         val appCtx = PluginHost.context.applicationContext
         if (!isTvDevice(appCtx)) {
             return
@@ -224,13 +237,16 @@ class MobileBridgePlugin : MyGoPlugin {
         app?.registerActivityLifecycleCallbacks(
             object : Application.ActivityLifecycleCallbacks {
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-                    installTvKeyRemap(activity)
+                    // Add OnBackPressedCallback after onCreate completes so it stays ahead of HostImpl.backCallback.
+                    installTvSupport(activity, registerBackCallback = false)
                 }
 
-                override fun onActivityStarted(activity: Activity) {}
+                override fun onActivityStarted(activity: Activity) {
+                    installTvSupport(activity, registerBackCallback = true)
+                }
 
                 override fun onActivityResumed(activity: Activity) {
-                    installTvKeyRemap(activity)
+                    installTvSupport(activity, registerBackCallback = true)
                 }
 
                 override fun onActivityPaused(activity: Activity) {}
@@ -242,43 +258,173 @@ class MobileBridgePlugin : MyGoPlugin {
                 override fun onActivityDestroyed(activity: Activity) {}
             },
         )
-        installTvKeyRemap(PluginHost.activity)
+        // registerPlugins() runs at the end of MyGoActivity.onCreate (after HostImpl.backCallback is added).
+        installTvSupport(PluginHost.activity, registerBackCallback = true)
     }
 
-    private fun installTvKeyRemap(activity: Activity?) {
+    private fun installTvSupport(activity: Activity?, registerBackCallback: Boolean) {
         val target = activity as? MyGoActivity ?: return
         if (!isTvDevice(target)) return
         val window = target.window ?: return
-        val current = window.callback ?: return
-        if (current is TvKeyRemapWindowCallback) return
-        window.callback = TvKeyRemapWindowCallback(current)
+        val current = window.callback
+        if (current != null && current !is TvKeyRemapWindowCallback) {
+            window.callback = TvKeyRemapWindowCallback(target, current)
+        }
+        if (registerBackCallback) {
+            ensureTvBackCallback(target)
+        }
+        ensureContentFocus(window)
+        window.decorView.post { ensureContentFocus(target.window) }
+        if (layoutWatchedActivities.add(target)) {
+            val vto = window.decorView.viewTreeObserver
+            vto.addOnGlobalLayoutListener(
+                ViewTreeObserver.OnGlobalLayoutListener {
+                    if (target.isFinishing || target.isDestroyed) return@OnGlobalLayoutListener
+                    val w = target.window ?: return@OnGlobalLayoutListener
+                    if (w.currentFocus == null && target.hasWindowFocus()) {
+                        ensureContentFocus(w)
+                    }
+                },
+            )
+        }
     }
 
-    private class TvKeyRemapWindowCallback(
+    private fun ensureTvBackCallback(activity: MyGoActivity) {
+        if (!backHookedActivities.add(activity)) return
+        activity.onBackPressedDispatcher.addCallback(
+            activity,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    val win = activity.window
+                    ensureContentFocus(win)
+                    val downTime = SystemClock.uptimeMillis()
+                    val escDown = KeyEvent(
+                        downTime,
+                        downTime,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_ESCAPE,
+                        0,
+                        0,
+                        KeyCharacterMap.VIRTUAL_KEYBOARD,
+                        0,
+                        0,
+                        InputDevice.SOURCE_KEYBOARD,
+                    )
+                    val handled = win?.callback?.dispatchKeyEvent(escDown) == true
+                    if (handled) {
+                        val escUp = KeyEvent(
+                            downTime,
+                            SystemClock.uptimeMillis(),
+                            KeyEvent.ACTION_UP,
+                            KeyEvent.KEYCODE_ESCAPE,
+                            0,
+                            0,
+                            KeyCharacterMap.VIRTUAL_KEYBOARD,
+                            0,
+                            0,
+                            InputDevice.SOURCE_KEYBOARD,
+                        )
+                        win?.callback?.dispatchKeyEvent(escUp)
+                        return
+                    }
+                    if (!HostImpl.back()) {
+                        activity.moveTaskToBack(true)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun ensureContentFocus(window: Window?) {
+        window ?: return
+        if (window.currentFocus != null) return
+        val frontView = HostImpl.front()?.view
+        if (frontView != null && frontView.isAttachedToWindow && frontView.requestFocus(View.FOCUS_DOWN)) {
+            return
+        }
+        window.decorView.requestFocus(View.FOCUS_DOWN)
+    }
+
+    private inner class TvKeyRemapWindowCallback(
+        private val activity: MyGoActivity,
         private val delegate: Window.Callback,
     ) : Window.Callback by delegate {
+        private var backHandledDown = false
+
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+            delegate.onWindowFocusChanged(hasFocus)
+            if (hasFocus) {
+                ensureContentFocus(activity.window)
+                activity.window?.decorView?.post { ensureContentFocus(activity.window) }
+            }
+        }
+
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            val win = activity.window
+            if (win?.currentFocus == null) {
+                ensureContentFocus(win)
+            }
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                return handleBackKeyEvent(event)
+            }
             return delegate.dispatchKeyEvent(remapTvKeyEvent(event))
+        }
+
+        private fun handleBackKeyEvent(event: KeyEvent): Boolean {
+            return when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (event.repeatCount > 0) {
+                        if (backHandledDown) {
+                            delegate.dispatchKeyEvent(remapKeyCode(event, KeyEvent.KEYCODE_ESCAPE))
+                            true
+                        } else {
+                            delegate.dispatchKeyEvent(event)
+                        }
+                    } else {
+                        val handled = delegate.dispatchKeyEvent(remapKeyCode(event, KeyEvent.KEYCODE_ESCAPE))
+                        backHandledDown = handled
+                        if (handled) {
+                            true
+                        } else {
+                            delegate.dispatchKeyEvent(event)
+                        }
+                    }
+                }
+                KeyEvent.ACTION_UP -> {
+                    if (backHandledDown) {
+                        backHandledDown = false
+                        delegate.dispatchKeyEvent(remapKeyCode(event, KeyEvent.KEYCODE_ESCAPE))
+                        true
+                    } else {
+                        delegate.dispatchKeyEvent(event)
+                    }
+                }
+                else -> delegate.dispatchKeyEvent(event)
+            }
         }
 
         private fun remapTvKeyEvent(event: KeyEvent): KeyEvent {
             return when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_BUTTON_A,
-                KeyEvent.KEYCODE_NUMPAD_ENTER -> KeyEvent(
-                    event.downTime,
-                    event.eventTime,
-                    event.action,
-                    KeyEvent.KEYCODE_ENTER,
-                    event.repeatCount,
-                    event.metaState,
-                    event.deviceId,
-                    event.scanCode,
-                    event.flags,
-                    event.source,
-                )
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> remapKeyCode(event, KeyEvent.KEYCODE_ENTER)
                 else -> event
             }
+        }
+
+        private fun remapKeyCode(event: KeyEvent, keyCode: Int): KeyEvent {
+            return KeyEvent(
+                event.downTime,
+                event.eventTime,
+                event.action,
+                keyCode,
+                event.repeatCount,
+                event.metaState,
+                event.deviceId,
+                event.scanCode,
+                event.flags,
+                event.source,
+            )
         }
     }
 
