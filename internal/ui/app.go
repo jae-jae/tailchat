@@ -473,6 +473,10 @@ func (a *App) drainPendingAsync() {
 				a.expandedDeviceID = ""
 				a.deviceDirectInput = ""
 			}
+			if a.mobile.deviceAddrSheetOpen && a.mobile.deviceSheetID == peerDirectDev {
+				a.mobile.deviceAddrSheetOpen = false
+				a.deviceDirectInput = ""
+			}
 		}
 	}
 

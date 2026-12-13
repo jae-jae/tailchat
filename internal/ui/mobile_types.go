@@ -63,7 +63,12 @@ type mobileState struct {
 	// Mobile Devices channel membership state.
 	channelMemberErr  string
 	channelMemberBusy map[string]bool // device IDs with a join/leave in flight
-	revokeConfirmID   string          // device whose 取消配对 awaits confirmation
+
+	// Device action sheet (tap a device row) and its follow-up sheets.
+	deviceSheetOpen       bool
+	deviceSheetID         string
+	deviceAddrSheetOpen   bool
+	deviceUnpairSheetOpen bool
 
 	refreshState    mygoui.RefreshState
 	scrollState     mygoui.ScrollState
@@ -164,6 +169,10 @@ func (a *App) openMobileChannelSheet() {
 
 // openMobileQRSheet opens the mobile QR pairing bottom sheet on the chosen tab (0=My QR, 1=Paste Code),
 // automatically targeting the active custom channel when opened from This Channel mode.
+func (a *App) mobileDeviceSheetShown() bool {
+	return a.mobile.deviceSheetOpen || a.mobile.deviceAddrSheetOpen || a.mobile.deviceUnpairSheetOpen
+}
+
 func (a *App) openMobileQRSheet(tab int) {
 	targetChID := model.DefaultChannelID
 	if a.state != nil {
@@ -412,6 +421,10 @@ type mobileStrings struct {
 	RemoveFromChannel     string
 	UnpairDevice          string
 	UnpairConfirm         string
+	UnpairTitleF          string
+	UnpairBody            string
+	DirectAddr            string
+	DirectAddrF           string
 	ClearChannelTitleF    string
 	ClearChannelSubF      string
 	ConfirmClearChannelF  string
@@ -489,6 +502,10 @@ func mobileTR(loc Locale) mobileStrings {
 			RemoveFromChannel:     "移出本频道",
 			UnpairDevice:          "取消配对",
 			UnpairConfirm:         "确认取消配对",
+			UnpairTitleF:          "取消与「%s」的配对？",
+			UnpairBody:            "它会从所有频道中移除，之后需要重新扫码配对。",
+			DirectAddr:            "直连地址",
+			DirectAddrF:           "直连地址：%s",
 			ClearChannelTitleF:    "清空「%s」的记录",
 			ClearChannelSubF:      "清空「%s」的聊天记录（保留本地文件）",
 			ConfirmClearChannelF:  "确认清空「%s」",
@@ -567,6 +584,10 @@ func mobileTR(loc Locale) mobileStrings {
 		RemoveFromChannel:     "Remove from channel",
 		UnpairDevice:          "Unpair",
 		UnpairConfirm:         "Confirm unpair",
+		UnpairTitleF:          "Unpair \"%s\"?",
+		UnpairBody:            "It leaves every channel and has to be paired again by scanning.",
+		DirectAddr:            "Direct address",
+		DirectAddrF:           "Direct address: %s",
 		ClearChannelTitleF:    "Clear \"%s\" History",
 		ClearChannelSubF:      "Clear \"%s\" history (keeps local files)",
 		ConfirmClearChannelF:  "Clear #%s History",

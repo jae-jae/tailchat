@@ -267,9 +267,9 @@ func (a *App) renderMobileDeviceCard(
 		})
 }
 
-// renderMobileDeviceRow draws one device. Tapping the row expands its actions
-// (remove from this channel, direct IP, unpair); devices outside the channel
-// also get an Add button on the right.
+// renderMobileDeviceRow draws one device. Tapping the row opens its action
+// sheet (remove from this channel, direct address, unpair); devices outside
+// the channel also get an Add button on the right.
 func (a *App) renderMobileDeviceRow(
 	c *mygoui.Context,
 	snap ViewSnapshot,
@@ -297,8 +297,6 @@ func (a *App) renderMobileDeviceRow(
 
 	canLeave := channelScoped && isMember
 	expandable := !isSelf || canLeave
-	customAddr := strings.TrimSpace(snap.Config.PeerDirectAddrs[dev.DeviceID])
-	isExpanded := expandable && a.expandedDeviceID == dev.DeviceID
 	devIcon := mobileDeviceIcon(dev.Platform)
 	busy := a.mobile.channelMemberBusy[dev.DeviceID]
 
@@ -342,25 +340,15 @@ func (a *App) renderMobileDeviceRow(
 				})
 			})
 			if expandable && rowBtn.Clicked() {
-				a.mobile.revokeConfirmID = ""
-				if isExpanded {
-					a.expandedDeviceID = ""
-					a.deviceDirectErr = ""
-				} else {
-					a.expandedDeviceID = dev.DeviceID
-					a.deviceDirectInput = customAddr
-					a.deviceDirectErr = ""
-				}
+				a.mobile.focusedField = ""
+				a.mobile.deviceSheetID = dev.DeviceID
+				a.mobile.deviceSheetOpen = true
 			}
 
 			if channelScoped && !isMember {
 				a.renderMobileChannelAddPill(c, ch, dev, title, busy, p, mt)
 			}
 		})
-
-		if isExpanded {
-			a.renderMobileDeviceActions(c, ch, dev, isSelf, canLeave, busy, p, t, mt)
-		}
 	})
 }
 
@@ -400,117 +388,172 @@ func (a *App) renderMobileChannelAddPill(c *mygoui.Context, ch model.Channel, de
 	}
 }
 
-func (a *App) renderMobileDeviceActions(
-	c *mygoui.Context,
-	ch model.Channel,
-	dev model.Device,
-	isSelf, canLeave, busy bool,
-	p *zenPalette,
-	t uiStrings,
-	mt mobileStrings,
-) {
-	mygoui.Box(c).Height(1).FillWidth().Background(p.Border)
-	mygoui.Column(c).
-		FillWidth().
-		Padding(12, 16, 14, 16).
-		Gap(10).
-		Background(p.SurfaceSubtle).
-		Children(func() {
-			if canLeave {
-				leave := mobileTextAction(c, "mobile-btn-ch-leave-"+dev.DeviceID, iconX, mt.RemoveFromChannel, p.Ink, busy)
-				if leave.Clicked() && !busy {
-					if len(ch.Members) <= 1 {
-						a.mobile.channelMemberErr = t.ErrChannelMinOneMember
-						a.state.SetToast(t.ErrChannelMinOneMember, true)
-					} else {
-						a.expandedDeviceID = ""
-						a.toggleMobileChannelMemberAsync(ch.ChannelID, dev.DeviceID, false)
-					}
-				}
-			}
-			if isSelf {
-				return
-			}
+// renderMobileDeviceSheets draws the action sheet a device row opens, and the
+// sheets it leads to: the direct address editor and the unpair confirmation.
+func (a *App) renderMobileDeviceSheets(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) {
+	if !a.mobile.deviceSheetOpen && !a.mobile.deviceAddrSheetOpen && !a.mobile.deviceUnpairSheetOpen &&
+		a.mobile.deviceSheetID == "" {
+		return
+	}
+	t := tr(snap.Locale)
+	mt := mobileTR(snap.Locale)
 
-			var ipIn mygoui.Element
-			var saveClicked bool
-			mygoui.Row(c).FillWidth().Gap(8).AlignItems(mygoui.Center).Children(func() {
-				mygoui.Row(c).
-					Grow(1).
-					MinWidth(0).
-					Radius(12).
-					Background(p.InputFill).
-					Border(1, p.BorderStrong).
-					Padding(9, 12).
-					AlignItems(mygoui.Center).
-					Children(func() {
-						ipIn = mygoui.TextInputBase(c.Key("mobile-dev-direct-input-"+dev.DeviceID), &a.deviceDirectInput).
-							Placeholder(t.DeviceDirectPlace).
-							Label(mt.DirectAddrHint).
-							FillWidth().
-							FontSize(13.5).
-							TextColor(p.Ink)
-					})
-				saveBtn := mobileSaveBtn(c, "mobile-btn-dev-direct-save-"+dev.DeviceID, mt.Save, a.deviceDirectSaving)
-				saveClicked = saveBtn.Clicked()
-			})
-			if (saveClicked || ipIn.Submitted()) && !a.deviceDirectSaving {
-				a.savePeerDirectAddrAsync(dev.DeviceID, a.deviceDirectInput)
-			}
-			if a.deviceDirectErr != "" {
-				mygoui.Text(c, a.deviceDirectErr).FontSize(12).TextColor(p.Danger).Wrap().FillWidth()
-			}
-
-			// Unpairing removes the device from every channel and device: confirm first.
-			confirming := a.mobile.revokeConfirmID == dev.DeviceID
-			label := mt.UnpairDevice
-			if confirming {
-				label = mt.UnpairConfirm
-			}
-			mygoui.Row(c).FillWidth().Justify(mygoui.End).AlignItems(mygoui.Center).Children(func() {
-				rm := mobileTextAction(c, "mobile-btn-dev-revoke-"+dev.DeviceID, iconTrash, label, p.Danger, false)
-				if confirming {
-					rm.Background(p.DangerSoft)
-				}
-				if rm.Clicked() {
-					if confirming {
-						a.mobile.revokeConfirmID = ""
-						a.revokeMobileDevice(dev.DeviceID)
-					} else {
-						a.mobile.revokeConfirmID = dev.DeviceID
-					}
-				}
-			})
-		})
-}
-
-// mobileTextAction is a compact icon + label button for expanded device rows.
-func mobileTextAction(c *mygoui.Context, key string, svg *mygoui.SVG, label string, fg mygoui.Color, disabled bool) mygoui.Element {
-	p := zenPal(c)
-	btn := mygoui.ButtonBase(c.Key(key))
-	bg := mygoui.RGBA(0, 0, 0, 0)
-	if !disabled {
-		if btn.Pressed() {
-			bg = p.InputFill
-		} else if btn.Hovered() {
-			bg = p.SurfaceHover
+	var dev model.Device
+	found := false
+	for _, d := range snap.Devices {
+		if d.DeviceID == a.mobile.deviceSheetID {
+			dev, found = d, true
+			break
 		}
 	}
-	btn.Padding(6, 10).
-		Radius(10).
-		Gap(5).
-		Background(bg).
-		AlignItems(mygoui.Center).
-		Disabled(disabled).
-		Label(label)
-	if !disabled {
-		btn.Cursor(mygoui.CursorPointer)
+	if !found {
+		// Unpaired or gone: let any open sheet slide away.
+		a.mobile.deviceSheetOpen = false
+		a.mobile.deviceAddrSheetOpen = false
+		a.mobile.deviceUnpairSheetOpen = false
 	}
-	btn.Children(func() {
-		mygoui.Icon(c, svg).Size(13, 13).TextColor(fg)
-		mygoui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(fg).NoWrap()
+	devID := dev.DeviceID
+	title := strings.TrimSpace(dev.Name)
+	if title == "" {
+		title = shortID(devID)
+	}
+	isSelf := dev.IsSelf || (snap.Identity.DeviceID != "" && devID == snap.Identity.DeviceID)
+	ch := snap.ActiveChannel()
+	channelScoped := ch.ChannelID != "" && ch.ChannelID != model.DefaultChannelID
+	canLeave := channelScoped && ch.HasMember(devID)
+	customAddr := strings.TrimSpace(snap.Config.PeerDirectAddrs[devID])
+
+	var subtitle string
+	if isSelf {
+		subtitle = t.ThisDevice
+	} else {
+		subtitle, _ = mobileDeviceStatus(snap.Peers[devID], t, mt, p)
+	}
+
+	var actions []mobile.Action
+	if canLeave {
+		chID := ch.ChannelID
+		members := len(ch.Members)
+		actions = append(actions, mobile.Action{
+			Label:    mt.RemoveFromChannel,
+			Disabled: a.mobile.channelMemberBusy[devID],
+			OnTap: func() {
+				if members <= 1 {
+					a.mobile.channelMemberErr = t.ErrChannelMinOneMember
+					a.state.SetToast(t.ErrChannelMinOneMember, true)
+					return
+				}
+				a.toggleMobileChannelMemberAsync(chID, devID, false)
+			},
+		})
+	}
+	if !isSelf {
+		addrLabel := mt.DirectAddr
+		if customAddr != "" {
+			addrLabel = fmt.Sprintf(mt.DirectAddrF, displayDirectAddr(customAddr))
+		}
+		actions = append(actions,
+			mobile.Action{
+				Label: addrLabel,
+				OnTap: func() {
+					a.deviceDirectInput = displayDirectAddr(customAddr)
+					a.deviceDirectErr = ""
+					a.mobile.deviceAddrSheetOpen = true
+				},
+			},
+			mobile.Action{
+				Label:       mt.UnpairDevice,
+				Destructive: true,
+				OnTap: func() {
+					a.mobile.deviceUnpairSheetOpen = true
+				},
+			},
+		)
+	}
+
+	mobile.ActionSheet(c, &a.mobile.deviceSheetOpen, mobile.ActionSheetOptions{
+		Title:   title,
+		Message: subtitle,
+		Cancel:  mt.Cancel,
+	}, actions...)
+
+	mobile.ActionSheet(c, &a.mobile.deviceUnpairSheetOpen, mobile.ActionSheetOptions{
+		Title:   fmt.Sprintf(mt.UnpairTitleF, title),
+		Message: mt.UnpairBody,
+		Cancel:  mt.Cancel,
+	}, mobile.Action{
+		Label:       mt.UnpairConfirm,
+		Destructive: true,
+		OnTap: func() {
+			a.revokeMobileDevice(devID)
+		},
 	})
-	return btn
+
+	a.renderMobileDirectAddrSheet(c, devID, title, customAddr, p, t)
+}
+
+func (a *App) renderMobileDirectAddrSheet(c *mygoui.Context, devID, title, customAddr string, p *zenPalette, t uiStrings) {
+	mobile.Sheet(c, &a.mobile.deviceAddrSheetOpen, mobile.SheetOptions{
+		Detents: []float32{0.5},
+		Label:   t.DeviceDirectTitle,
+	}, func() {
+		mygoui.Column(c).FillWidth().Padding(8, 20, 24, 20).Gap(14).Children(func() {
+			mygoui.Column(c).FillWidth().Gap(4).Children(func() {
+				mygoui.Text(c, t.DeviceDirectTitle).FontSize(17).FontWeight(700).TextColor(p.Ink)
+				mygoui.Text(c, title+" · "+t.DeviceDirectHint).FontSize(13).TextColor(p.InkSecondary).Wrap().FillWidth()
+			})
+
+			var ipIn mygoui.Element
+			mygoui.Row(c).
+				FillWidth().
+				Height(46).
+				Radius(12).
+				Background(p.InputFill).
+				Border(1, p.BorderStrong).
+				Padding(0, 14).
+				AlignItems(mygoui.Center).
+				Children(func() {
+					ipIn = mygoui.TextInputBase(c.Key("mobile-dev-direct-input-"+devID), &a.deviceDirectInput).
+						Placeholder(t.DeviceDirectPlace).
+						Label(t.DeviceDirectTitle).
+						FillWidth().
+						FontSize(15).
+						TextColor(p.Ink)
+				})
+			if a.deviceDirectErr != "" {
+				mygoui.Text(c, a.deviceDirectErr).FontSize(12.5).TextColor(p.Danger).Wrap().FillWidth()
+			}
+
+			saveBtn := mobileSaveBtn(c, "mobile-btn-dev-direct-save-"+devID, t.DeviceDirectSave, a.deviceDirectSaving)
+			saveBtn.FillWidth().Height(46)
+			if (saveBtn.Clicked() || ipIn.Submitted()) && !a.deviceDirectSaving {
+				a.savePeerDirectAddrAsync(devID, a.deviceDirectInput)
+			}
+			if customAddr != "" {
+				mygoui.Row(c).FillWidth().Justify(mygoui.Center).Children(func() {
+					reset := mygoui.ButtonBase(c.Key("mobile-btn-dev-direct-reset-"+devID)).
+						Padding(8, 12).
+						Disabled(a.deviceDirectSaving).
+						Label(t.DeviceDirectReset)
+					if !a.deviceDirectSaving {
+						reset.Cursor(mygoui.CursorPointer)
+					}
+					reset.Children(func() {
+						mygoui.Text(c, t.DeviceDirectReset).FontSize(14).FontWeight(600).TextColor(p.Accent)
+					})
+					if reset.Clicked() && !a.deviceDirectSaving {
+						a.deviceDirectInput = ""
+						a.savePeerDirectAddrAsync(devID, "")
+					}
+				})
+			}
+		})
+	})
+}
+
+// displayDirectAddr drops the default port, which users never typed.
+func displayDirectAddr(addr string) string {
+	return strings.TrimSuffix(addr, fmt.Sprintf(":%d", model.DefaultDirectPort))
 }
 
 func (a *App) toggleMobileChannelMemberAsync(channelID, deviceID string, add bool) {
@@ -538,11 +581,6 @@ func (a *App) toggleMobileChannelMemberAsync(channelID, deviceID string, add boo
 }
 
 func (a *App) revokeMobileDevice(deviceID string) {
-	if a.expandedDeviceID == deviceID {
-		a.expandedDeviceID = ""
-		a.deviceDirectInput = ""
-		a.deviceDirectErr = ""
-	}
 	a.dispatchAsync(func() {
 		err := a.state.RevokeDevice(context.Background(), deviceID)
 		errStr := ""

@@ -60,6 +60,7 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 		!a.mobile.qrSheetOpen &&
 		!a.mobile.actionSheetOpen &&
 		!a.mobile.clearSheetOpen &&
+		!a.mobileDeviceSheetShown() &&
 		!a.lightboxOpen &&
 		c.Shortcut(0, mygoui.KeyEscape) {
 		a.mobile.activeTab = mobileTabTransfer
@@ -119,7 +120,7 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 				subPage.Shadow(-8, 0, 24, 0, mygoui.RGBA(0, 0, 0, 0.22))
 			}
 
-			canSwipeBack := !a.mobile.channelSheetOpen && !a.mobile.qrSheetOpen && !a.mobile.actionSheetOpen && !a.mobile.clearSheetOpen && !a.lightboxOpen
+			canSwipeBack := !a.mobile.channelSheetOpen && !a.mobile.qrSheetOpen && !a.mobile.actionSheetOpen && !a.mobile.clearSheetOpen && !a.mobileDeviceSheetShown() && !a.lightboxOpen
 			if canSwipeBack && winW > 0 {
 				subPage.Draggable(&a.mobile.swipeBackOffset, mygoui.DraggableOptions{
 					Axis:   mygoui.Horizontal,
@@ -156,6 +157,7 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 	a.renderMobileChannelSheet(c, snap, p)
 	a.renderMobileQRSheet(c, snap, p)
 	a.renderMobileActionSheet(c, snap, p, ms)
+	a.renderMobileDeviceSheets(c, snap, p)
 	a.renderMobileLightbox(c, snap)
 	if snap.ToastText != "" {
 		a.renderToastOverlay(c, snap)
@@ -440,8 +442,7 @@ func (a *App) renderMobileTopBar(c *mygoui.Context, snap ViewSnapshot, p *zenPal
 					a.mobile.swipeBackOffset = mygoui.Point{}
 					a.mobile.channelMemberErr = ""
 					a.devicesErr = ""
-					a.expandedDeviceID = ""
-					a.mobile.revokeConfirmID = ""
+					a.mobile.deviceSheetID = ""
 					a.mobile.activeTab = mobileTabDevices
 				}
 
