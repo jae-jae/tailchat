@@ -79,6 +79,9 @@ func (a *App) renderTVMessages(c *mygoui.Context, snap ViewSnapshot, p *zenPalet
 		connTxt = snap.ConnectivityTxt
 	}
 	countTxt := fmt.Sprintf(tvText(loc, "%d messages", "共 %d 条"), totalVisible)
+	if totalVisible == 1 && loc != LocaleZH {
+		countTxt = "1 message"
+	}
 
 	mygoui.Row(c.Key("tv-msg-header")).
 		FillWidth().
@@ -149,7 +152,11 @@ func tvMsgCardKey(msgID string) string {
 func (a *App) renderTVEmptyTimeline(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, t uiStrings) {
 	activeCh := snap.ActiveChannel()
 	title := t.EmptyTitle
-	subtitle := t.EmptySubtitle
+	// The desktop copy talks about dropping files and a top-right Pair button,
+	// neither of which exists on a TV.
+	subtitle := tvText(snap.Locale,
+		"Messages and files from your other devices appear here. Open Pair Device in the menu to add a phone or computer.",
+		"其他设备发来的消息和文件会显示在这里。在左侧菜单打开“配对新设备”来添加手机或电脑。")
 	icon := iconLaptop
 	if !activeCh.IsDefault && activeCh.ChannelID != model.DefaultChannelID {
 		title = fmt.Sprintf(t.ChannelEmptyTitleF, ChannelDisplayName(activeCh, snap.Locale))
