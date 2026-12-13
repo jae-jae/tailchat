@@ -2,11 +2,18 @@ package dev.mygo
 
 import android.Manifest
 import android.app.Activity
+import android.app.Application
+import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
+import android.view.Window
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +25,10 @@ import java.util.UUID
  * to TailChat's Go mobilebridge controller.
  */
 class MobileBridgePlugin : MyGoPlugin {
+
+    init {
+        registerTvKeyRemap()
+    }
 
     companion object {
         private const val PLUGIN_ID = "mobilebridge"
@@ -184,7 +195,90 @@ class MobileBridgePlugin : MyGoPlugin {
                 launchQRScanner(ctx, reply)
             }
 
+            "isTV" -> {
+                val tv = isTvDevice(ctx)
+                if (tv) {
+                    installTvKeyRemap(PluginHost.activity)
+                }
+                reply.success(JSONObject().apply { put("tv", tv) })
+            }
+
             else -> reply.failure(PluginFailure("UnknownMethod", method))
+        }
+    }
+
+    private fun isTvDevice(context: Context): Boolean {
+        val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        if (uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true
+        }
+        return context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+
+    private fun registerTvKeyRemap() {
+        val appCtx = PluginHost.context.applicationContext
+        if (!isTvDevice(appCtx)) {
+            return
+        }
+        val app = appCtx as? Application
+        app?.registerActivityLifecycleCallbacks(
+            object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                    installTvKeyRemap(activity)
+                }
+
+                override fun onActivityStarted(activity: Activity) {}
+
+                override fun onActivityResumed(activity: Activity) {
+                    installTvKeyRemap(activity)
+                }
+
+                override fun onActivityPaused(activity: Activity) {}
+
+                override fun onActivityStopped(activity: Activity) {}
+
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+
+                override fun onActivityDestroyed(activity: Activity) {}
+            },
+        )
+        installTvKeyRemap(PluginHost.activity)
+    }
+
+    private fun installTvKeyRemap(activity: Activity?) {
+        val target = activity as? MyGoActivity ?: return
+        if (!isTvDevice(target)) return
+        val window = target.window ?: return
+        val current = window.callback ?: return
+        if (current is TvKeyRemapWindowCallback) return
+        window.callback = TvKeyRemapWindowCallback(current)
+    }
+
+    private class TvKeyRemapWindowCallback(
+        private val delegate: Window.Callback,
+    ) : Window.Callback by delegate {
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            return delegate.dispatchKeyEvent(remapTvKeyEvent(event))
+        }
+
+        private fun remapTvKeyEvent(event: KeyEvent): KeyEvent {
+            return when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_BUTTON_A,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> KeyEvent(
+                    event.downTime,
+                    event.eventTime,
+                    event.action,
+                    KeyEvent.KEYCODE_ENTER,
+                    event.repeatCount,
+                    event.metaState,
+                    event.deviceId,
+                    event.scanCode,
+                    event.flags,
+                    event.source,
+                )
+                else -> event
+            }
         }
     }
 
