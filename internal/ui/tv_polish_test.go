@@ -315,3 +315,31 @@ func TestTVSendFromBottomShowsNewest(t *testing.T) {
 		t.Fatalf("sent message not in view: ok=%v rect=%+v", ok, r)
 	}
 }
+
+// Real TV: the IME bar shrinks the window while typing; the newest message
+// must stay visible above the composer instead of sliding under it.
+func TestTVComposerEditingKeepsNewestVisibleWhenIMEShrinksWindow(t *testing.T) {
+	app, _, tester := newSeededTVTestApp(t, true, func(api *mockAppAPI) {
+		seedTVTextMessages(api, 40)
+	})
+	tvPress(tester, mygoui.KeyRight)
+	tvPress(tester, mygoui.KeyDown)
+	tvPress(tester, mygoui.KeyEnter)
+	if !app.tv.composerEditing {
+		t.Fatalf("expected composer editing")
+	}
+	tester.SetSize(960, 400) // IME bar/keyboard shrinks the window
+	tester.Frame()
+	tester.Frame()
+	r, ok := tester.Find("Old #039")
+	if !ok {
+		t.Fatalf("newest message missing")
+	}
+	comp, ok := tester.Find("发送消息到 # 默认频道…（按 OK 唤起输入法）")
+	if !ok {
+		t.Fatalf("composer placeholder missing; texts=%v", tester.Texts())
+	}
+	if r.Y+r.H > comp.Y {
+		t.Fatalf("newest message slid under the composer: msg=%+v composer=%+v", r, comp)
+	}
+}

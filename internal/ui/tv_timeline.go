@@ -75,6 +75,11 @@ func (a *App) renderTVMessages(c *mygoui.Context, snap ViewSnapshot, p *zenPalet
 			st.scrolledInit = true
 		}
 		st.lastTailID = tailID
+		// While typing, the IME bar shrinks the window; keep the newest
+		// message above the composer instead of letting it slide under.
+		if a.tv.composerEditing {
+			st.timelineScroll.Y = math.MaxFloat32
+		}
 	}
 
 	// Header: # <channel name> + count + connectivity summary.
