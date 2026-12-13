@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"context"
 	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 
@@ -73,4 +75,45 @@ func TestTVModeRoutesToTVView(t *testing.T) {
 		t.Fatalf("TV is Android: the in-app APK updater must stay available")
 	}
 	_ = tester
+}
+
+// A slow native bridge (seen on the Android TV emulator: >2s) must not leave
+// a TV stuck in the phone UI: the blank wait ends, the phone UI may show
+// meanwhile, and the late "is a TV" answer still switches to the TV UI.
+func TestTVDetectionLateAnswerStillSwitchesToTV(t *testing.T) {
+	oldGOOS, oldBlank := tvDetectGOOS, tvBlankWait
+	tvDetectGOOS, tvBlankWait = "android", 50*time.Millisecond
+	defer func() { tvDetectGOOS, tvBlankWait = oldGOOS, oldBlank }()
+
+	api := newMockAppAPI()
+	app := NewApp(NewState(api))
+	answer := make(chan struct{})
+	app.detectTV = func(ctx context.Context) (bool, error) {
+		select {
+		case <-answer:
+			return true, nil
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+
+	app.ensureTVDetection()
+	if !app.tvDetectionPending() {
+		t.Fatalf("detection must be pending right after it starts")
+	}
+	time.Sleep(120 * time.Millisecond) // past the blank wait, native still silent
+	if app.tvDetectionPending() {
+		t.Fatalf("the blank wait must end after tvBlankWait even without an answer")
+	}
+	if app.isTVMode() {
+		t.Fatalf("no answer yet: must not be in TV mode")
+	}
+	close(answer)
+	deadline := time.Now().Add(2 * time.Second)
+	for !app.isTVMode() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !app.isTVMode() {
+		t.Fatalf("a late TV answer must switch to the TV UI")
+	}
 }

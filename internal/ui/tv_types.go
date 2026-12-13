@@ -19,6 +19,7 @@ package ui
 
 import (
 	"context"
+	"log"
 	"os"
 	"runtime"
 	"sync/atomic"
@@ -92,6 +93,14 @@ type tvDetection struct {
 	isTV    atomic.Bool
 }
 
+// tvDetectGOOS and tvBlankWait are seams for tests.
+var (
+	tvDetectGOOS = runtime.GOOS
+	tvBlankWait  = 2 * time.Second
+	// tvDetectTimeout bounds the whole native question.
+	tvDetectTimeout = 30 * time.Second
+)
+
 // tvForcedByEnv lets desktop builds preview the TV UI: TAILCHAT_TV=1.
 var tvForcedByEnv = os.Getenv("TAILCHAT_TV") == "1"
 
@@ -105,10 +114,13 @@ func (a *App) tvDetected() bool {
 }
 
 // ensureTVDetection asks the native side once, on Android, whether the device
-// is a TV. Until it answers (at most ~2s), tvDetectionPending is true and the
-// view renders only a blank background so the phone UI never flashes on a TV.
+// is a TV. For at most tvBlankWait, tvDetectionPending is true and the view
+// renders only a blank background so the phone UI does not flash on a TV.
+// The native bridge can be slow on low-end TV boxes and emulators (>2s seen),
+// so the question keeps running (up to tvDetectTimeout) after the blank wait
+// ends: a late "TV" answer still switches the UI to the TV layout.
 func (a *App) ensureTVDetection() {
-	if runtime.GOOS != "android" || a.mobile.styleOverride != MobileStyleAuto {
+	if tvDetectGOOS != "android" || a.mobile.styleOverride != MobileStyleAuto {
 		a.tvDetect.done.Store(true)
 		return
 	}
@@ -119,10 +131,18 @@ func (a *App) ensureTVDetection() {
 	if detect == nil {
 		detect = mobilebridge.IsTV
 	}
+	blank := time.AfterFunc(tvBlankWait, func() {
+		if a.tvDetect.done.CompareAndSwap(false, true) {
+			a.invalidate()
+		}
+	})
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), tvDetectTimeout)
 		defer cancel()
+		start := time.Now()
 		tv, err := detect(ctx)
+		log.Printf("tailchat: tv detection tv=%v err=%v after %s", tv, err, time.Since(start).Round(time.Millisecond))
+		blank.Stop()
 		a.tvDetect.isTV.Store(err == nil && tv)
 		a.tvDetect.done.Store(true)
 		a.invalidate()
