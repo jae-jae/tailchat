@@ -428,6 +428,8 @@ jobs:
         run: go tool mygo build -platform android
 
       - name: Collect Android APK release assets
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -435,6 +437,7 @@ jobs:
           shopt -s nullglob
           for f in dist/android/*.apk; do
             cp "$f" release-assets/
+            cp "$f" "release-assets/TailChat-${VERSION}-android-tv.apk"
           done
           ls -lh release-assets/
           if [ -z "$(ls -A release-assets)" ]; then

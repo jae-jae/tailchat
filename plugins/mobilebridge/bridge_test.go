@@ -24,6 +24,8 @@ type fakeNative struct {
 	scanErr      error
 	installReply installAPKReply
 	installErr   error
+	tvReply      isTVReply
+	tvErr        error
 }
 
 func newFakeNative(available bool) *fakeNative {
@@ -63,6 +65,18 @@ func (f *fakeNative) Call(_ context.Context, method string, args, reply any) err
 		}
 		if reply != nil {
 			raw, err := json.Marshal(f.installReply)
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(raw, reply)
+		}
+	}
+	if method == "isTV" {
+		if f.tvErr != nil {
+			return f.tvErr
+		}
+		if reply != nil {
+			raw, err := json.Marshal(f.tvReply)
 			if err != nil {
 				return err
 			}
