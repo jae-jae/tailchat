@@ -54,9 +54,12 @@ type App struct {
 	pairCopiedUntil time.Time
 	joinCodeInput   string
 	pairErr         string
-	joining         bool
-	pairLoading     bool
-	pairGenSeq      uint64
+	joining               bool
+	pairLoading           bool
+	pairGenSeq            uint64
+	pairCodeGroupRev      uint64
+	lastPairingSuccessSeq uint64
+	pairSuccessPeer       *model.PairingSuccessInfo
 
 	// Settings & About modal + Clear History confirmation state.
 	settingsOpen       bool
@@ -522,6 +525,10 @@ func (a *App) drainPendingAsync() {
 			a.pairQRCode = pairRes.code
 			a.pairQRBitmap = pairRes.bmp
 			a.pairCopiedUntil = time.Time{}
+			a.pairSuccessPeer = nil
+			if a.state != nil {
+				a.pairCodeGroupRev = a.state.Snapshot().PairingGroupRev
+			}
 			if pairRes.showToast {
 				a.state.SetToast(tr(a.state.Locale()).RefreshedQRToast, false)
 			}
@@ -573,6 +580,7 @@ func (a *App) openChannelPairingFlow(channelID string, tab int) {
 		a.clearPairingCode()
 	}
 	a.pairTargetChannelID = targetChID
+	a.pairSuccessPeer = nil
 	a.pairErr = ""
 	a.devicesErr = ""
 	a.devicesPopoverOpen = false
@@ -587,6 +595,41 @@ func (a *App) openChannelPairingFlow(channelID string, tab int) {
 		a.ensurePairingCode()
 	}
 	a.invalidate()
+}
+
+// syncPairingEventState clears consumed/stale cached pairing codes and switches an
+// open QR pairing view (Desktop, Mobile, or TV) to the "Paired Successfully" view
+// as soon as the listener accepts a peer.
+func (a *App) syncPairingEventState(snap ViewSnapshot) {
+	showingQR := (a.pairOpen && a.pairTab == 0) ||
+		(a.mobile.qrSheetOpen && a.mobile.qrSheetTab == 0) ||
+		(a.isTVMode() && a.tv.section == tvSectionPair)
+
+	if snap.PairingSuccessSeq > a.lastPairingSuccessSeq {
+		a.lastPairingSuccessSeq = snap.PairingSuccessSeq
+		// Backend has consumed the one-time secret and stopped the pairing listener.
+		a.clearPairingCode()
+		if showingQR {
+			if snap.PairingSuccess != nil {
+				cp := *snap.PairingSuccess
+				a.pairSuccessPeer = &cp
+			} else {
+				a.pairSuccessPeer = &model.PairingSuccessInfo{}
+			}
+			a.pairErr = ""
+		} else {
+			a.pairSuccessPeer = nil
+		}
+	}
+
+	if !showingQR {
+		if a.pairSuccessPeer != nil {
+			a.pairSuccessPeer = nil
+		}
+		if a.pairCode != "" && snap.PairingGroupRev != a.pairCodeGroupRev {
+			a.clearPairingCode()
+		}
+	}
 }
 
 func (a *App) isPairingCodeExpired() bool {
@@ -624,6 +667,7 @@ func (a *App) generatePairingCode(showToast bool) {
 
 func (a *App) refreshPairingCode() {
 	cancelFirst := a.pairCode != ""
+	a.pairSuccessPeer = nil
 	a.clearPairingCode()
 	a.startPairingCodeGeneration(cancelFirst, true)
 }
@@ -699,6 +743,7 @@ func (a *App) renderViewWithMobileTab(c *mygoui.Context, fixedTab int) {
 	a.drainPendingAsync()
 
 	snap := a.state.Snapshot()
+	a.syncPairingEventState(snap)
 	a.launchCompletedAPKInstalls(snap)
 	themePref, dark := a.effectiveTheme(snap)
 	c.SetTheme(zenTheme(dark))

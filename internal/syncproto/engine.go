@@ -716,10 +716,12 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 
 	var req PairRequest
 	if err := ReadFrame(conn, &req); err != nil {
+		log.Printf("syncproto: pairing read request failed: %v", err)
 		return
 	}
 
 	writeErr := func(msg string) {
+		log.Printf("syncproto: pairing rejected (mode=%q peer=%q): %s", req.Mode, req.DeviceName, msg)
 		_ = WriteFrame(conn, PairResponse{OK: false, Error: msg})
 	}
 
@@ -746,6 +748,21 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 		!model.VerifyRouteRecord(req.Route) {
 		writeErr("invalid route record signature in pair request")
 		return
+	}
+
+	emitPairingSuccess := func(mode, channelID string) {
+		chID := model.NormalizeChannelID(channelID)
+		log.Printf("syncproto: pairing succeeded mode=%s peer=%q (%s) channel=%s", mode, req.DeviceName, req.DeviceID, chID)
+		s.emit(model.AppEvent{
+			Type:      model.EventPairingSucceeded,
+			ChannelID: chID,
+			Pairing: &model.PairingSuccessInfo{
+				DeviceID:   req.DeviceID,
+				DeviceName: req.DeviceName,
+				Platform:   req.Platform,
+				ChannelID:  chID,
+			},
+		})
 	}
 
 	// Same-group idempotent handshake: if either side has the peer (or self) revoked/missing,
@@ -787,6 +804,7 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 				ChannelEvents: groupChEvents,
 			})
 			_ = s.tr.StopPairing()
+			emitPairingSuccess(PairModeSameGroup, targetChannelID)
 			return
 		}
 	}
@@ -796,6 +814,7 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 	if req.Mode == PairModeInvite {
 		localCount, localHasCustom := s.localGroupSummary()
 		if !isSoloGroup(localCount, localHasCustom) {
+			log.Printf("syncproto: pairing reverse-invite conflict peer=%q local_size=%d has_custom=%v", req.DeviceName, localCount, localHasCustom)
 			_ = WriteFrame(conn, PairResponse{
 				OK:    false,
 				Mode:  PairModeInvite,
@@ -822,11 +841,13 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 				Route:         selfRoute,
 			},
 		}); err != nil {
+			log.Printf("syncproto: pairing write invite target failed: %v", err)
 			return
 		}
 
 		var commit PairInviteCommit
 		if err := ReadFrame(conn, &commit); err != nil {
+			log.Printf("syncproto: pairing read invite commit failed: %v", err)
 			return
 		}
 
@@ -848,11 +869,13 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 			commit.MemberEvents,
 			commit.ChannelEvents,
 		); err != nil {
+			log.Printf("syncproto: pairing reverse-invite adopt failed: %v", err)
 			_ = WriteFrame(conn, PairAck{OK: false, Error: err.Error()})
 			return
 		}
 		_ = WriteFrame(conn, PairAck{OK: true})
 		_ = s.tr.StopPairing()
+		emitPairingSuccess(PairModeInvite, model.DefaultChannelID)
 		return
 	}
 
@@ -893,6 +916,7 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 	}
 	_ = WriteFrame(conn, resp)
 	_ = s.tr.StopPairing()
+	emitPairingSuccess("join", targetChannelID)
 }
 
 func (s *Service) applyMemberEvents(ctx context.Context, events []model.MemberEvent, fromPeerID string) {

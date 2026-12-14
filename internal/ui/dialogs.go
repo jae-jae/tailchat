@@ -869,6 +869,7 @@ func (a *App) renderPairingModal(c *mygoui.Context, snap ViewSnapshot) {
 				mygoui.Text(c, t.PairDeviceTitle).FontSize(16).Bold().TextColor(p.Ink)
 				mygoui.Spacer(c)
 				if zenCircleBtn(c, "pair-close", iconX, t.Close, false).Clicked() {
+					a.pairSuccessPeer = nil
 					a.pairOpen = false
 				}
 			})
@@ -884,10 +885,13 @@ func (a *App) renderPairingModal(c *mygoui.Context, snap ViewSnapshot) {
 					a.renderPairTabBtn(c, "pair-tab-qr", iconQRCode, t.TabScanQR, a.pairTab == 0, func() {
 						a.pairTab = 0
 						a.pairErr = ""
-						a.ensurePairingCode()
+						if a.pairSuccessPeer == nil {
+							a.ensurePairingCode()
+						}
 					})
 					a.renderPairTabBtn(c, "pair-tab-join", iconLink, t.TabJoinCode, a.pairTab == 1, func() {
 						a.pairTab = 1
+						a.pairSuccessPeer = nil
 						a.pairErr = ""
 					})
 				})
@@ -944,10 +948,112 @@ func (a *App) renderPairTabBtn(c *mygoui.Context, key string, icon *mygoui.SVG, 
 	}
 }
 
+func (a *App) pairSuccessSummary(snap ViewSnapshot, t uiStrings) (body string, customChName string) {
+	peerName := ""
+	chID := model.NormalizeChannelID(a.pairTargetChannelID)
+	if a.pairSuccessPeer != nil {
+		peerName = strings.TrimSpace(a.pairSuccessPeer.DeviceName)
+		if peerName == "" && a.pairSuccessPeer.DeviceID != "" {
+			for _, d := range snap.Devices {
+				if d.DeviceID == a.pairSuccessPeer.DeviceID && strings.TrimSpace(d.Name) != "" {
+					peerName = strings.TrimSpace(d.Name)
+					break
+				}
+			}
+		}
+		if a.pairSuccessPeer.ChannelID != "" {
+			chID = model.NormalizeChannelID(a.pairSuccessPeer.ChannelID)
+		}
+	}
+	if peerName != "" {
+		body = fmt.Sprintf(t.PairSuccessBodyF, peerName)
+	} else {
+		body = t.PairSuccessGeneric
+	}
+	if chID != "" && chID != model.DefaultChannelID {
+		for _, ch := range snap.Channels {
+			if ch.ChannelID == chID {
+				customChName = ChannelDisplayName(ch, snap.Locale)
+				break
+			}
+		}
+	}
+	return body, customChName
+}
+
+func (a *App) renderPairingSuccessCard(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, t uiStrings) {
+	body, customChName := a.pairSuccessSummary(snap, t)
+
+	mygoui.Column(c.Key("desktop-pair-success-card")).
+		Padding(26, 20, 22, 20).
+		Gap(14).
+		Radius(16).
+		Background(p.SurfaceSubtle).
+		Border(1, p.Border).
+		AlignItems(mygoui.Center).
+		FillWidth().
+		Children(func() {
+			mygoui.Row(c).
+				Size(56, 56).
+				Radius(99).
+				Background(p.DirectSoft).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Children(func() {
+					mygoui.Icon(c, iconCheck).Size(28, 28).TextColor(p.DirectText)
+				})
+
+			mygoui.Text(c, t.PairSuccessTitle).
+				FontSize(17).
+				Bold().
+				TextColor(p.Ink).
+				TextAlign(mygoui.Center)
+
+			mygoui.Text(c, body).
+				FontSize(12.5).
+				TextColor(p.InkSecondary).
+				TextAlign(mygoui.Center).
+				Wrap().
+				FillWidth()
+
+			if customChName != "" {
+				mygoui.Row(c).
+					Padding(3, 10).
+					Gap(5).
+					Radius(99).
+					Background(p.AccentSoft).
+					Border(1, p.AccentBorder).
+					AlignItems(mygoui.Center).
+					Children(func() {
+						mygoui.Icon(c, iconHash).Size(11, 11).TextColor(p.Accent)
+						mygoui.Text(c, customChName).FontSize(11.5).FontWeight(600).TextColor(p.Accent).SingleLine()
+					})
+			}
+
+			mygoui.Row(c).FillWidth().Gap(8).Padding(6, 0, 0, 0).Justify(mygoui.Center).Children(func() {
+				anotherBtn := zenPillBtn(c, "btn-pair-another", t.PairSuccessAnother, false, false)
+				if anotherBtn.Clicked() {
+					a.pairSuccessPeer = nil
+					a.clearPairingCode()
+					a.startPairingCodeGeneration(false, false)
+				}
+				doneBtn := zenPillBtn(c, "btn-pair-done", t.PairSuccessDone, true, false)
+				if doneBtn.Clicked() {
+					a.pairSuccessPeer = nil
+					a.pairOpen = false
+				}
+			})
+		})
+}
+
 func (a *App) renderPairingQRTab(c *mygoui.Context, snap ViewSnapshot) {
 	p := zenPal(c)
 	loc := snap.Locale
 	t := tr(loc)
+	if a.pairSuccessPeer != nil {
+		a.renderPairingSuccessCard(c, snap, p, t)
+		return
+	}
 	if !a.pairLoading && a.pairCode == "" && a.pairErr == "" {
 		a.ensurePairingCode()
 	}

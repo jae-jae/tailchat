@@ -782,7 +782,9 @@ func (a *App) renderMobileQRSheet(c *mygoui.Context, snap ViewSnapshot, p *zenPa
 					).Label(t.PairDeviceTitle).FillEqually()
 					if seg.Changed() {
 						a.pairErr = ""
-						if a.mobile.qrSheetTab == 0 && !a.pairLoading && (a.pairCode == "" || a.isPairingCodeExpired()) {
+						if a.mobile.qrSheetTab == 1 {
+							a.pairSuccessPeer = nil
+						} else if a.pairSuccessPeer == nil && !a.pairLoading && (a.pairCode == "" || a.isPairingCodeExpired()) {
 							a.startPairingCodeGeneration(false, false)
 						}
 					}
@@ -807,6 +809,10 @@ func (a *App) renderMobileQRTab(
 	t uiStrings,
 	mt mobileStrings,
 ) {
+	if a.pairSuccessPeer != nil {
+		a.renderMobilePairingSuccessView(c, snap, p, t)
+		return
+	}
 	if !a.pairLoading && a.pairCode == "" && a.pairErr == "" {
 		a.ensurePairingCode()
 	}
@@ -1054,4 +1060,117 @@ func (a *App) renderMobileJoinCodeTab(c *mygoui.Context, p *zenPalette, t uiStri
 			a.submitPairingJoin(a.joinCodeInput)
 		}
 	})
+}
+
+func (a *App) renderMobilePairingSuccessView(
+	c *mygoui.Context,
+	snap ViewSnapshot,
+	p *zenPalette,
+	t uiStrings,
+) {
+	body, customChName := a.pairSuccessSummary(snap, t)
+
+	mygoui.Column(c.Key("mobile-pair-success-card")).
+		FillWidth().
+		Padding(28, 12, 8, 12).
+		Gap(16).
+		AlignItems(mygoui.Center).
+		Children(func() {
+			mygoui.Row(c).
+				Size(68, 68).
+				Radius(99).
+				Background(p.DirectSoft).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Children(func() {
+					mygoui.Icon(c, iconCheck).Size(32, 32).TextColor(p.DirectText)
+				})
+
+			mygoui.Text(c, t.PairSuccessTitle).
+				FontSize(20).
+				Bold().
+				TextColor(p.Ink).
+				TextAlign(mygoui.Center)
+
+			mygoui.Text(c, body).
+				FontSize(14).
+				TextColor(p.InkSecondary).
+				TextAlign(mygoui.Center).
+				Wrap().
+				FillWidth()
+
+			if customChName != "" {
+				mygoui.Row(c).
+					Padding(4, 12).
+					Gap(5).
+					Radius(99).
+					Background(p.AccentSoft).
+					Border(1, p.AccentBorder).
+					AlignItems(mygoui.Center).
+					Children(func() {
+						mygoui.Icon(c, iconHash).Size(12, 12).TextColor(p.Accent)
+						mygoui.Text(c, customChName).
+							FontSize(12).
+							FontWeight(600).
+							TextColor(p.Accent).
+							SingleLine()
+					})
+			}
+
+			mygoui.Column(c).FillWidth().Gap(10).Padding(12, 0, 0, 0).Children(func() {
+				doneBtn := mygoui.ButtonBase(c.Key("mobile-btn-pair-done"))
+				doneBg := p.AccentSolid
+				if doneBtn.Pressed() {
+					doneBg = p.AccentPressed
+				} else if doneBtn.Hovered() {
+					doneBg = p.AccentHover
+				}
+				doneBtn.FillWidth().
+					Height(48).
+					Radius(16).
+					Background(doneBg).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Cursor(mygoui.CursorPointer).
+					Label(t.PairSuccessDone).
+					Children(func() {
+						mygoui.Text(c, t.PairSuccessDone).
+							FontSize(15).
+							FontWeight(600).
+							TextColor(p.SelfBubbleInk).
+							NoWrap()
+					})
+				if doneBtn.Clicked() {
+					a.pairSuccessPeer = nil
+					a.mobile.qrSheetOpen = false
+				}
+
+				anotherBtn := mygoui.ButtonBase(c.Key("mobile-btn-pair-another"))
+				anotherBg := p.SurfaceSubtle
+				if anotherBtn.Pressed() {
+					anotherBg = p.SurfaceHover
+				}
+				anotherBtn.FillWidth().
+					Height(46).
+					Radius(16).
+					Background(anotherBg).
+					Border(1, p.Border).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Cursor(mygoui.CursorPointer).
+					Label(t.PairSuccessAnother).
+					Children(func() {
+						mygoui.Text(c, t.PairSuccessAnother).
+							FontSize(14).
+							FontWeight(600).
+							TextColor(p.Ink).
+							NoWrap()
+					})
+				if anotherBtn.Clicked() {
+					a.pairSuccessPeer = nil
+					a.clearPairingCode()
+					a.startPairingCodeGeneration(false, false)
+				}
+			})
+		})
 }

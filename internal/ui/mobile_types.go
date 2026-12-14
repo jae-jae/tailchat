@@ -192,6 +192,7 @@ func (a *App) openMobileChannelQRSheet(channelID string, tab int) {
 		a.clearPairingCode()
 	}
 	a.pairTargetChannelID = targetChID
+	a.pairSuccessPeer = nil
 	a.mobile.qrSheetTab = tab
 	a.mobile.qrSheetOpen = true
 	a.pairErr = ""

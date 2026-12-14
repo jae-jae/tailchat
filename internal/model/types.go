@@ -566,24 +566,34 @@ type PeerConnStatus struct {
 type EventType string
 
 const (
-	EventMessageAdded    EventType = "message_added"
-	EventMessageDeleted  EventType = "message_deleted"
-	EventTransferUpdated EventType = "transfer_updated"
-	EventDevicesUpdated  EventType = "devices_updated"
-	EventChannelsUpdated EventType = "channels_updated"
-	EventPeerStatus      EventType = "peer_status"
-	EventConfigUpdated   EventType = "config_updated"
-	EventError           EventType = "error"
+	EventMessageAdded     EventType = "message_added"
+	EventMessageDeleted   EventType = "message_deleted"
+	EventTransferUpdated  EventType = "transfer_updated"
+	EventDevicesUpdated   EventType = "devices_updated"
+	EventChannelsUpdated  EventType = "channels_updated"
+	EventPeerStatus       EventType = "peer_status"
+	EventConfigUpdated    EventType = "config_updated"
+	EventPairingSucceeded EventType = "pairing_succeeded"
+	EventError            EventType = "error"
 )
+
+// PairingSuccessInfo describes the remote peer that just paired via this device's pairing QR/code.
+type PairingSuccessInfo struct {
+	DeviceID   string `json:"device_id"`
+	DeviceName string `json:"device_name,omitempty"`
+	Platform   string `json:"platform,omitempty"`
+	ChannelID  string `json:"channel_id,omitempty"`
+}
 
 // AppEvent is broadcast to UI subscribers and headless/mobile listeners.
 type AppEvent struct {
-	Type      EventType       `json:"type"`
-	ChannelID string          `json:"channel_id,omitempty"`
-	Message   *Message        `json:"message,omitempty"`
-	Transfer  *TransferTask   `json:"transfer,omitempty"`
-	Peer      *PeerConnStatus `json:"peer,omitempty"`
-	ErrText   string          `json:"err_text,omitempty"`
+	Type      EventType           `json:"type"`
+	ChannelID string              `json:"channel_id,omitempty"`
+	Message   *Message            `json:"message,omitempty"`
+	Transfer  *TransferTask       `json:"transfer,omitempty"`
+	Peer      *PeerConnStatus     `json:"peer,omitempty"`
+	Pairing   *PairingSuccessInfo `json:"pairing,omitempty"`
+	ErrText   string              `json:"err_text,omitempty"`
 }
 
 // VectorClock maps AuthorDeviceID -> highest contiguous/observed AuthorSeq.

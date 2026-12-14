@@ -70,6 +70,7 @@ func tvRailKey(sec tvSection) string {
 // renderTVView renders the whole TV UI: rail, active section, overlays, hint
 // bar, and applies D-pad / OK / Back keys to a.tv.nav.
 func (a *App) renderTVView(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) {
+	a.syncPairingEventState(snap)
 	st := tvLocal(c)
 
 	// Apply D-pad / OK keys against the previous frame's registered items.

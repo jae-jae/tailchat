@@ -54,6 +54,9 @@ type ViewSnapshot struct {
 	ChannelHasDirect       bool
 	ChannelHasDERP         bool
 	ChannelConnectivityTxt string
+	PairingSuccessSeq      uint64
+	PairingSuccess         *model.PairingSuccessInfo
+	PairingGroupRev        uint64
 }
 
 // ActiveChannel returns the currently active channel metadata or a default fallback.
@@ -102,6 +105,9 @@ type State struct {
 	toastText              string
 	toastIsErr             bool
 	toastExpiresAt         time.Time
+	pairingSuccessSeq      uint64
+	pairingSuccess         *model.PairingSuccessInfo
+	pairingGroupRev        uint64
 	onInvalidate           func()
 	onRemoteMessage        func(model.Message)
 	onConfigChanged        func(model.AppConfig)
@@ -487,6 +493,9 @@ func (s *State) handleEvent(ev model.AppEvent) {
 			}
 		}
 	case model.EventChannelsUpdated:
+		s.mu.Lock()
+		s.pairingGroupRev++
+		s.mu.Unlock()
 		s.reloadChannelsAndReconcile()
 		return
 	case model.EventDevicesUpdated:
@@ -499,6 +508,20 @@ func (s *State) handleEvent(ev model.AppEvent) {
 		for _, p := range peers {
 			s.peers[p.DeviceID] = p
 		}
+		s.pairingGroupRev++
+		s.mu.Unlock()
+	case model.EventPairingSucceeded:
+		var infoCopy *model.PairingSuccessInfo
+		if ev.Pairing != nil {
+			cp := *ev.Pairing
+			infoCopy = &cp
+		} else {
+			infoCopy = &model.PairingSuccessInfo{ChannelID: ev.ChannelID}
+		}
+		s.mu.Lock()
+		s.pairingSuccessSeq++
+		s.pairingSuccess = infoCopy
+		s.pairingGroupRev++
 		s.mu.Unlock()
 	case model.EventPeerStatus:
 		if ev.Peer != nil {
@@ -717,6 +740,12 @@ func (s *State) Snapshot() ViewSnapshot {
 		aiDataDir = s.aiCtrl.DataDir()
 	}
 
+	var pairSuccess *model.PairingSuccessInfo
+	if s.pairingSuccess != nil {
+		cp := *s.pairingSuccess
+		pairSuccess = &cp
+	}
+
 	return ViewSnapshot{
 		Identity:               s.identity,
 		Config:                 s.config.Clone(),
@@ -754,6 +783,9 @@ func (s *State) Snapshot() ViewSnapshot {
 		ChannelHasDirect:       chHasDirect,
 		ChannelHasDERP:         chHasDERP,
 		ChannelConnectivityTxt: chConnTxt,
+		PairingSuccessSeq:      s.pairingSuccessSeq,
+		PairingSuccess:         pairSuccess,
+		PairingGroupRev:        s.pairingGroupRev,
 	}
 }
 

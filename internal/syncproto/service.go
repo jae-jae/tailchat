@@ -1576,6 +1576,7 @@ func (s *Service) CreateChannelPairingCode(ctx context.Context, channelID string
 		_ = s.CancelPairing()
 		return "", model.PairingToken{}, err
 	}
+	log.Printf("syncproto: pairing listener started channel=%s group_size=%d has_custom=%v ttl=%ds", chID, groupSize, hasCustom, ttlSeconds)
 	return code, tok, nil
 }
 
@@ -1655,8 +1656,10 @@ func (s *Service) JoinWithPairingCodeWithOptions(ctx context.Context, code strin
 		mode = PairModeJoin
 	}
 
+	log.Printf("syncproto: pairing dial host=%q mode=%q same_group=%v local_solo=%v remote_solo=%v", tok.HostName, mode, sameGroup, localSolo, remoteSolo)
 	conn, err := s.tr.DialPairing(ctx, tok.TailcatAddr, tok.PairingPort, tok.DERP)
 	if err != nil {
+		log.Printf("syncproto: pairing dial host=%q failed: %v", tok.HostName, err)
 		return fmt.Errorf("dial pairing host: %w", err)
 	}
 	defer conn.Close()

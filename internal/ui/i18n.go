@@ -316,6 +316,11 @@ type uiStrings struct {
 	QRCaption          string
 	CopyPairCode       string
 	CopiedPairCode     string
+	PairSuccessTitle   string
+	PairSuccessBodyF   string
+	PairSuccessGeneric string
+	PairSuccessDone    string
+	PairSuccessAnother string
 	CopyPairFailPref   string
 	PairCodeCopied     string
 	RefreshQR          string
@@ -666,6 +671,11 @@ var stringsEN = uiStrings{
 	QRCaption:           "Scan with TailChat on your phone or tablet to connect both devices into the same group.",
 	CopyPairCode:        "Copy Pairing Code",
 	CopiedPairCode:      "Pairing Code Copied",
+	PairSuccessTitle:    "Paired Successfully",
+	PairSuccessBodyF:    "Paired with %s. Messages and files will sync automatically.",
+	PairSuccessGeneric:  "New device added to your group. Messages and files will sync automatically.",
+	PairSuccessDone:     "Done",
+	PairSuccessAnother:  "Pair Another Device",
 	CopyPairFailPref:    "Failed to copy pairing code: ",
 	PairCodeCopied:      "Pairing code copied to clipboard",
 	RefreshQR:           "Refresh QR code",
@@ -1008,6 +1018,11 @@ var stringsZH = uiStrings{
 	QRCaption:           "用手机或平板上的 TailChat 扫一扫，即可把两台设备连入同一个设备群。",
 	CopyPairCode:        "一键复制配对码",
 	CopiedPairCode:      "已复制配对码",
+	PairSuccessTitle:    "配对成功",
+	PairSuccessBodyF:    "已与 %s 完成配对，消息和文件将自动同步。",
+	PairSuccessGeneric:  "新设备已加入你的设备组，消息和文件将自动同步。",
+	PairSuccessDone:     "完成",
+	PairSuccessAnother:  "继续配对其他设备",
 	CopyPairFailPref:    "复制配对码失败：",
 	PairCodeCopied:      "配对码已复制到剪贴板",
 	RefreshQR:           "刷新二维码",

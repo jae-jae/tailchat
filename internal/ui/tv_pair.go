@@ -21,7 +21,13 @@ type tvPairJoinTracker struct {
 // renderTVPair renders the Pair section into the content area right of the
 // rail (tvGroupContent items; confirm dialogs use tvGroupOverlay).
 func (a *App) renderTVPair(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) {
+	a.syncPairingEventState(snap)
 	t := tr(snap.Locale)
+
+	if a.pairSuccessPeer != nil {
+		a.renderTVPairSuccess(c, snap, p, t)
+		return
+	}
 
 	normActive := model.NormalizeChannelID(snap.ActiveChannelID)
 	if model.NormalizeChannelID(a.pairTargetChannelID) != normActive {
@@ -503,7 +509,151 @@ func (a *App) renderTVPairConflictCard(c *mygoui.Context, snap ViewSnapshot, p *
 		})
 }
 
+func (a *App) renderTVPairSuccess(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, t uiStrings) {
+	body, customChName := a.pairSuccessSummary(snap, t)
+	doneLabel := tvText(snap.Locale, "Go to Messages", "查看消息")
+
+	onDone := func() {
+		a.pairSuccessPeer = nil
+		a.tv.section = tvSectionMessages
+	}
+	onAnother := func() {
+		a.pairSuccessPeer = nil
+		a.clearPairingCode()
+		a.startPairingCodeGeneration(false, false)
+	}
+
+	mygoui.Column(c.Key("tv-pair-success-root")).
+		Fill().
+		Padding(tvSafeY, tvSafeX, tvSafeY+tvHintBarH, 28).
+		Justify(mygoui.Center).
+		Children(func() {
+			mygoui.Row(c).
+				FillWidth().
+				Gap(36).
+				AlignItems(mygoui.Center).
+				Children(func() {
+					// Left: crisp success badge card in place of the consumed QR code.
+					mygoui.Column(c.Key("tv-pair-success-badge")).
+						Size(224, 224).
+						Padding(24).
+						Radius(16).
+						Background(p.Surface).
+						Border(1, p.Border).
+						Shadow(0, 12, 32, 0, p.ShadowCard).
+						Justify(mygoui.Center).
+						AlignItems(mygoui.Center).
+						Shrink(0).
+						Children(func() {
+							mygoui.Row(c).
+								Size(88, 88).
+								Radius(99).
+								Background(p.DirectSoft).
+								Justify(mygoui.Center).
+								AlignItems(mygoui.Center).
+								Children(func() {
+									mygoui.Icon(c, iconCheck).Size(44, 44).TextColor(p.DirectText)
+								})
+						})
+
+					// Right: success title, peer details, and D-pad focusable actions.
+					mygoui.Column(c.Key("tv-pair-success-info")).
+						Grow(1).
+						MinWidth(0).
+						Gap(14).
+						Children(func() {
+							mygoui.Text(c, t.PairSuccessTitle).
+								FontSize(tvFontTitle).
+								Bold().
+								TextColor(p.Ink)
+
+							mygoui.Text(c, body).
+								FontSize(tvFontBody).
+								TextColor(p.InkSecondary).
+								Wrap()
+
+							if customChName != "" {
+								mygoui.Row(c).
+									Padding(4, 12).
+									Gap(6).
+									Radius(99).
+									Background(p.AccentSoft).
+									Border(1, p.AccentBorder).
+									AlignItems(mygoui.Center).
+									Children(func() {
+										mygoui.Icon(c, iconHash).Size(13, 13).TextColor(p.Accent)
+										mygoui.Text(c, customChName).
+											FontSize(13).
+											FontWeight(600).
+											TextColor(p.Accent).
+											SingleLine()
+									})
+							}
+
+							mygoui.Row(c).FillWidth().Gap(12).Padding(6, 0, 0, 0).AlignItems(mygoui.Center).Children(func() {
+								doneFocused := a.tv.nav.Item(tvGroupContent, "tv-pair-success-done", 0, 0, onDone)
+								doneBg := p.AccentSolid
+								if doneFocused {
+									doneBg = p.AccentHover
+								}
+								doneBtn := mygoui.ButtonBase(c.Key("tv-pair-success-done-btn")).
+									Height(48).
+									Padding(0, 22).
+									Radius(10).
+									Background(doneBg).
+									Justify(mygoui.Center).
+									AlignItems(mygoui.Center).
+									Cursor(mygoui.CursorPointer).
+									Label(doneLabel).
+									Children(func() {
+										mygoui.Text(c, doneLabel).
+											FontSize(15).
+											FontWeight(600).
+											TextColor(p.SelfBubbleInk).
+											NoWrap()
+									})
+								tvFocusStyle(doneBtn, p, doneFocused)
+								if doneBtn.Clicked() {
+									onDone()
+								}
+
+								anotherFocused := a.tv.nav.Item(tvGroupContent, "tv-pair-success-another", 0, 1, onAnother)
+								anotherBg := p.SurfaceSubtle
+								if anotherFocused {
+									anotherBg = p.SurfaceHover
+								}
+								anotherBtn := mygoui.ButtonBase(c.Key("tv-pair-success-another-btn")).
+									Height(48).
+									Padding(0, 20).
+									Radius(10).
+									Background(anotherBg).
+									Justify(mygoui.Center).
+									AlignItems(mygoui.Center).
+									Cursor(mygoui.CursorPointer).
+									Label(t.PairSuccessAnother).
+									Children(func() {
+										mygoui.Text(c, t.PairSuccessAnother).
+											FontSize(15).
+											FontWeight(600).
+											TextColor(p.Ink).
+											NoWrap()
+									})
+								tvFocusStyle(anotherBtn, p, anotherFocused)
+								if anotherBtn.Clicked() {
+									onAnother()
+								}
+							})
+						})
+				})
+		})
+}
+
 func (a *App) tvPairBack() bool {
+	if a.pairSuccessPeer != nil {
+		a.pairSuccessPeer = nil
+		a.tv.section = tvSectionMessages
+		return true
+	}
 	if a.pairConflict != nil {
 		a.cancelPairingConflict()
 		return true

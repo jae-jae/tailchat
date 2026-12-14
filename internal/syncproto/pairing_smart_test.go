@@ -492,3 +492,74 @@ func TestRePairPreviouslyRevokedDevice(t *testing.T) {
 		})
 	})
 }
+
+// Listener must emit EventPairingSucceeded with peer info for forward join,
+// reverse invite, and same-group handshakes so the QR-showing device can switch
+// immediately to a "Paired Successfully" state view and discard the one-time QR.
+func TestPairingListenerEmitsPairingSucceededEvent(t *testing.T) {
+	ctx := context.Background()
+
+	waitEvent := func(t *testing.T, ch <-chan model.AppEvent, wantPeerID string) model.PairingSuccessInfo {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case ev := <-ch:
+				if ev.Type == model.EventPairingSucceeded && ev.Pairing != nil && ev.Pairing.DeviceID == wantPeerID {
+					return *ev.Pairing
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for EventPairingSucceeded for peer %s", wantPeerID)
+			}
+		}
+	}
+
+	net := newMemNetwork()
+	mac := newRealStoreTestNode(t, net, "Mac", 10*1024*1024)
+	iphone := newRealStoreTestNode(t, net, "iPhone", 10*1024*1024)
+	tv := newRealStoreTestNode(t, net, "TV", 10*1024*1024)
+
+	macEvs, unsubMac := mac.svc.Subscribe()
+	defer unsubMac()
+	tvEvs, unsubTV := tv.svc.Subscribe()
+	defer unsubTV()
+
+	// 1. Forward join: iPhone scans Mac's QR.
+	code1, _, err := mac.svc.CreatePairingCode(ctx, 120)
+	if err != nil {
+		t.Fatalf("mac.CreatePairingCode: %v", err)
+	}
+	if err := iphone.svc.JoinWithPairingCode(ctx, code1); err != nil {
+		t.Fatalf("iphone forward join: %v", err)
+	}
+	info1 := waitEvent(t, macEvs, iphone.svc.Identity().DeviceID)
+	if info1.DeviceName != "iPhone" {
+		t.Fatalf("expected peer name iPhone, got %+v", info1)
+	}
+
+	// 2. Reverse invite: established iPhone scans solo TV's QR -> TV emits EventPairingSucceeded.
+	codeTV, _, err := tv.svc.CreatePairingCode(ctx, 120)
+	if err != nil {
+		t.Fatalf("tv.CreatePairingCode: %v", err)
+	}
+	if err := iphone.svc.JoinWithPairingCode(ctx, codeTV); err != nil {
+		t.Fatalf("iphone reverse-invite TV: %v", err)
+	}
+	info2 := waitEvent(t, tvEvs, iphone.svc.Identity().DeviceID)
+	if info2.DeviceName != "iPhone" {
+		t.Fatalf("expected peer name iPhone on TV reverse invite, got %+v", info2)
+	}
+
+	// 3. Same-group handshake: iPhone re-scans Mac's QR -> Mac emits EventPairingSucceeded.
+	codeSame, _, err := mac.svc.CreatePairingCode(ctx, 120)
+	if err != nil {
+		t.Fatalf("mac.CreatePairingCode (same group): %v", err)
+	}
+	if err := iphone.svc.JoinWithPairingCode(ctx, codeSame); err != nil {
+		t.Fatalf("iphone same-group scan: %v", err)
+	}
+	info3 := waitEvent(t, macEvs, iphone.svc.Identity().DeviceID)
+	if info3.DeviceName != "iPhone" {
+		t.Fatalf("expected peer name iPhone on same-group handshake, got %+v", info3)
+	}
+}
