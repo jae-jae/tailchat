@@ -561,7 +561,7 @@ func TestMobileChannelSheetSwitchJoinCreateRenameDelete(t *testing.T) {
 		}
 	}
 
-	// 1. Open channel sheet via top-left capsule -> lists joined & unjoined channels.
+	// 1. Open channel sheet via top-left capsule -> lists joined channels only (hides unjoined "Photos").
 	if err := tester.Click("默认频道"); err != nil {
 		t.Fatalf("click top-left channel capsule: %v", err)
 	}
@@ -569,9 +569,14 @@ func TestMobileChannelSheetSwitchJoinCreateRenameDelete(t *testing.T) {
 	if !app.mobile.channelSheetOpen {
 		t.Fatalf("expected mobile channel sheet to open")
 	}
-	for _, want := range []string{"频道", "新建频道", "默认频道", "未加入的频道", "Photos", "加入"} {
+	for _, want := range []string{"频道", "新建频道", "默认频道"} {
 		if !tester.HasText(want) {
 			t.Fatalf("expected %q in mobile channel sheet; texts=%v", want, tester.Texts())
+		}
+	}
+	for _, hidden := range []string{"未加入的频道", "Photos", "加入"} {
+		if tester.HasText(hidden) {
+			t.Fatalf("unjoined channel text %q must not appear in mobile channel sheet; texts=%v", hidden, tester.Texts())
 		}
 	}
 
@@ -582,25 +587,9 @@ func TestMobileChannelSheetSwitchJoinCreateRenameDelete(t *testing.T) {
 		t.Fatalf("expected Escape to close mobile channel sheet")
 	}
 
-	// 2. Re-open sheet and tap Join on unjoined "Photos" channel -> joins and switches to it.
+	// 2. Re-open sheet, tap New Channel, create "Design" (self pre-selected) -> auto-selects Design.
 	if err := tester.Click("默认频道"); err != nil {
 		t.Fatalf("re-open channel sheet: %v", err)
-	}
-	settleSheet()
-	if err := tester.Click("加入"); err != nil {
-		t.Fatalf("click Join on Photos: %v", err)
-	}
-	settleSheet()
-	if app.mobile.channelSheetOpen {
-		t.Fatalf("expected channel sheet to close after joining Photos")
-	}
-	if state.ActiveChannelID() != "ch-photos" {
-		t.Fatalf("ActiveChannelID = %q, want ch-photos", state.ActiveChannelID())
-	}
-
-	// 3. Re-open sheet, tap New Channel, create "Design" (self pre-selected) -> auto-selects Design.
-	if err := tester.Click("Photos"); err != nil {
-		t.Fatalf("open channel sheet from Photos: %v", err)
 	}
 	settleSheet()
 	if err := tester.Click("新建频道"); err != nil {

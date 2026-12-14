@@ -290,14 +290,6 @@ func (a *App) drainMobileAsync() {
 				a.mobile.channelSheetErr = ""
 				a.mobile.channelDeleteConfirmID = ""
 			}
-		case "join":
-			a.mobile.channelSheetBusy = false
-			if chActionErr != "" {
-				a.mobile.channelSheetErr = chActionErr
-			} else {
-				a.mobile.channelSheetErr = ""
-				a.mobile.channelSheetOpen = false
-			}
 		}
 	}
 

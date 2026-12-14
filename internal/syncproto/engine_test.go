@@ -991,7 +991,8 @@ func (t *memTransport) SetAllowedPeers(peers []model.Device) {
 	t.mu.Lock()
 	next := make(map[string]model.Device, len(peers))
 	for _, p := range peers {
-		if !p.Revoked && !t.revoked[p.DeviceID] {
+		if !p.Revoked {
+			delete(t.revoked, p.DeviceID)
 			next[p.DeviceID] = p
 		}
 	}

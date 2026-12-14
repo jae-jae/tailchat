@@ -13,7 +13,6 @@ import (
 // renderTVChannels renders the Channels section into the content area right of the
 // rail (tvGroupContent items; confirm dialogs use tvGroupOverlay).
 func (a *App) renderTVChannels(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) {
-	t := tr(snap.Locale)
 	mt := mobileTR(snap.Locale)
 
 	title := tvText(snap.Locale, "Channels", "频道")
@@ -42,19 +41,6 @@ func (a *App) renderTVChannels(c *mygoui.Context, snap ViewSnapshot, p *zenPalet
 					TextColor(p.Danger).
 					Wrap().
 					Padding(4, 4, 0, 4)
-			}
-
-			if len(snap.OtherChannels) > 0 {
-				mygoui.Text(c, t.OtherChannelsTitle).
-					FontSize(tvFontBody).
-					FontWeight(600).
-					TextColor(p.InkSecondary).
-					Padding(10, 4, 2, 4)
-
-				for _, ch := range snap.OtherChannels {
-					a.renderTVOtherChannelRow(c, snap, p, t, mt, ch, rowIdx)
-					rowIdx++
-				}
 			}
 		})
 	})
@@ -168,91 +154,6 @@ func (a *App) renderTVJoinedChannelRow(
 
 	tvFocusStyle(row, p, focused)
 	tvBindFocusRow(row, focused, a.tv.nav.Moved(), onSelect)
-}
-
-func (a *App) renderTVOtherChannelRow(
-	c *mygoui.Context,
-	snap ViewSnapshot,
-	p *zenPalette,
-	t uiStrings,
-	mt mobileStrings,
-	ch model.Channel,
-	rowIdx int,
-) {
-	chID := ch.ChannelID
-	dispName := ChannelDisplayName(ch, snap.Locale)
-	selfID := snap.Identity.DeviceID
-
-	onJoin := func() {
-		if !a.mobile.channelSheetBusy {
-			a.joinMobileChannelAsync(chID, selfID)
-		}
-	}
-	focused := a.tv.nav.Item(tvGroupContent, "tv-ch-other-"+chID, rowIdx, 0, onJoin)
-
-	bg := p.Surface
-	if focused {
-		bg = p.SurfaceHover
-	}
-	joinBg := p.AccentSolid
-	if a.mobile.channelSheetBusy {
-		joinBg = p.InkMuted
-	}
-
-	row := mygoui.ButtonBase(c.Key("tv-ch-other-row-" + chID)).
-		FillWidth().
-		MinHeight(62).
-		Padding(12, 18).
-		Gap(14).
-		Radius(tvRadius).
-		Background(bg).
-		AlignItems(mygoui.Center).
-		Disabled(a.mobile.channelSheetBusy).
-		Label(dispName + " " + t.JoinChannelBtn).
-		Children(func() {
-			mygoui.Row(c).
-				Size(38, 38).
-				Radius(10).
-				Background(p.SurfaceSubtle).
-				Border(1, p.Border).
-				Justify(mygoui.Center).
-				AlignItems(mygoui.Center).
-				Shrink(0).
-				Children(func() {
-					mygoui.Icon(c, iconHash).Size(17, 17).TextColor(p.InkMuted)
-				})
-
-			mygoui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				mygoui.Text(c, dispName).
-					FontSize(16).
-					FontWeight(600).
-					TextColor(p.Ink).
-					SingleLine()
-				mygoui.Text(c, mt.MemberCount(len(ch.Members))).
-					FontSize(13).
-					TextColor(p.InkSecondary).
-					SingleLine()
-			})
-
-			mygoui.Row(c).
-				Height(36).
-				Padding(0, 16).
-				Radius(99).
-				Background(joinBg).
-				Justify(mygoui.Center).
-				AlignItems(mygoui.Center).
-				Shrink(0).
-				Children(func() {
-					mygoui.Text(c, t.JoinChannelBtn).
-						FontSize(14).
-						FontWeight(600).
-						TextColor(mygoui.Hex("#FFFFFF")).
-						NoWrap()
-				})
-		})
-
-	tvFocusStyle(row, p, focused)
-	tvBindFocusRow(row, focused, a.tv.nav.Moved(), onJoin)
 }
 
 func tvChannelOnlineCount(snap ViewSnapshot, ch model.Channel) int {

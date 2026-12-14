@@ -536,6 +536,59 @@ func isSoloGroup(deviceCount int, hasCustomChannels bool) bool {
 // admitPeerToOwnGroup signs and persists a remote peer into this node's current group
 // (and optional targetChannelID alongside default), gossips to other online peers, and
 // returns the full group credentials & event snapshot for the admitted peer.
+func (s *Service) nextMemberEventCreatedAtLocked(groupID, targetDeviceID string) int64 {
+	now := time.Now().UnixMilli()
+	events, err := s.store.ListMemberEvents()
+	if err != nil {
+		return now
+	}
+	maxTS := int64(0)
+	for _, ev := range events {
+		if ev.GroupID != groupID || ev.TargetDeviceID != targetDeviceID {
+			continue
+		}
+		if ev.Kind != model.MemberEventAdd && ev.Kind != model.MemberEventRevoke {
+			continue
+		}
+		if ev.CreatedAt > maxTS {
+			maxTS = ev.CreatedAt
+		}
+	}
+	if maxTS >= now {
+		return maxTS + 1
+	}
+	return now
+}
+
+// isDeviceRevokedFromEventsLocked deterministically derives whether targetDeviceID
+// is currently revoked in groupID by ordering all add/revoke events by (CreatedAt, EventID).
+// Caller must hold s.memberMu.
+func (s *Service) isDeviceRevokedFromEventsLocked(groupID, targetDeviceID string) bool {
+	events, err := s.store.ListMemberEvents()
+	if err != nil {
+		return false
+	}
+	var (
+		hasLatest bool
+		latest    model.MemberEvent
+	)
+	for _, ev := range events {
+		if ev.GroupID != groupID || ev.TargetDeviceID != targetDeviceID {
+			continue
+		}
+		if ev.Kind != model.MemberEventAdd && ev.Kind != model.MemberEventRevoke {
+			continue
+		}
+		if !hasLatest ||
+			ev.CreatedAt > latest.CreatedAt ||
+			(ev.CreatedAt == latest.CreatedAt && ev.EventID > latest.EventID) {
+			latest = ev
+			hasLatest = true
+		}
+	}
+	return hasLatest && latest.Kind == model.MemberEventRevoke
+}
+
 func (s *Service) admitPeerToOwnGroup(
 	ctx context.Context,
 	peerDeviceID, peerDeviceName, peerPlatform string,
@@ -554,7 +607,9 @@ func (s *Service) admitPeerToOwnGroup(
 	if epoch == 0 {
 		epoch = 1
 	}
-	now := time.Now().UnixMilli()
+	s.memberMu.Lock()
+	now := s.nextMemberEventCreatedAtLocked(id.GroupID, peerDeviceID)
+	s.memberMu.Unlock()
 	routeCopy := peerRoute
 	ev := model.MemberEvent{
 		EventID:        model.NewULID(),
@@ -693,16 +748,47 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	// Same-group idempotent handshake: close pairing listener cleanly without re-adding.
+	// Same-group idempotent handshake: if either side has the peer (or self) revoked/missing,
+	// fall through to standard forward join so the peer is cleanly re-admitted and un-revoked.
 	if req.Mode == PairModeSameGroup {
-		s.pairMu.Lock()
-		if s.pair != nil && subtle.ConstantTimeCompare([]byte(req.Secret), []byte(s.pair.secret)) == 1 {
-			s.pair = nil
+		selfID := s.Identity()
+		existingPeer, _ := s.store.GetDevice(req.DeviceID)
+		selfDev, _ := s.store.GetDevice(selfID.DeviceID)
+		needsReadmit := existingPeer == nil || existingPeer.Revoked || (selfDev != nil && selfDev.Revoked)
+		if !needsReadmit {
+			var targetChannelID string
+			s.pairMu.Lock()
+			if s.pair != nil && subtle.ConstantTimeCompare([]byte(req.Secret), []byte(s.pair.secret)) == 1 {
+				targetChannelID = model.NormalizeChannelID(s.pair.channelID)
+				s.pair = nil
+			}
+			s.pairMu.Unlock()
+
+			// If this QR code was generated for a specific custom channel, the listener
+			// (who is a member of that channel) adds the scanning peer directly.
+			if targetChannelID != "" && targetChannelID != model.DefaultChannelID {
+				_ = s.AddChannelMember(ctx, targetChannelID, req.DeviceID)
+			}
+
+			devices, _ := s.store.ListDevices(true)
+			var groupChEvents []model.ChannelEvent
+			if allChEvents, chErr := s.store.ListChannelEvents(); chErr == nil {
+				for _, e := range allChEvents {
+					if e.GroupID == selfID.GroupID {
+						groupChEvents = append(groupChEvents, e)
+					}
+				}
+			}
+			_ = WriteFrame(conn, PairResponse{
+				OK:            true,
+				Mode:          PairModeSameGroup,
+				GroupID:       selfID.GroupID,
+				Devices:       devices,
+				ChannelEvents: groupChEvents,
+			})
+			_ = s.tr.StopPairing()
+			return
 		}
-		s.pairMu.Unlock()
-		_ = WriteFrame(conn, PairResponse{OK: true, Mode: PairModeSameGroup, GroupID: s.Identity().GroupID})
-		_ = s.tr.StopPairing()
-		return
 	}
 
 	// Reverse-invite handshake: an established scanner wants to pull this solo device
@@ -888,6 +974,7 @@ func (s *Service) applyMemberEvent(ev model.MemberEvent, fromPeerID string) (boo
 			}
 			dev.IsSelf = ev.TargetDeviceID == id.DeviceID
 		}
+		dev.Revoked = s.isDeviceRevokedFromEventsLocked(id.GroupID, ev.TargetDeviceID)
 		if ev.Route != nil && (ev.Route.RouteEpoch > dev.RouteEpoch || (ev.Route.RouteEpoch == dev.RouteEpoch && ev.Route.UpdatedAt >= dev.Route.UpdatedAt)) {
 			dev.Route = *ev.Route
 			dev.RouteEpoch = ev.Route.RouteEpoch
@@ -912,26 +999,29 @@ func (s *Service) applyMemberEvent(ev model.MemberEvent, fromPeerID string) (boo
 		changed = true
 
 	case model.MemberEventRevoke:
+		revoked := s.isDeviceRevokedFromEventsLocked(id.GroupID, ev.TargetDeviceID)
 		dev := model.Device{
 			DeviceID: ev.TargetDeviceID,
-			Revoked:  true,
+			Revoked:  revoked,
 			AddedAt:  ev.CreatedAt,
 			IsSelf:   ev.TargetDeviceID == id.DeviceID,
 		}
 		if existing != nil {
 			dev = *existing
-			dev.Revoked = true
+			dev.Revoked = revoked
 		}
 		if err := s.store.UpsertDevice(dev); err != nil {
 			return false, err
 		}
-		if ev.TargetDeviceID != id.DeviceID {
+		if revoked && ev.TargetDeviceID != id.DeviceID {
 			s.peerMu.Lock()
 			delete(s.connectedPeers, ev.TargetDeviceID)
 			s.peerMu.Unlock()
 			s.tr.RevokePeer(ev.TargetDeviceID)
 		}
-		changed = true
+		if existing == nil || existing.Revoked != revoked || revoked {
+			changed = true
+		}
 
 	case model.MemberEventRoute:
 		if existing != nil && !existing.Revoked && ev.Route != nil {

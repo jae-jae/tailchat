@@ -223,13 +223,18 @@ func TestSmartPairingDualGroupConflictRequiresConfirmationAndCleansUp(t *testing
 			t.Fatalf("old group peer Home-PC must be purged")
 		}
 	}
-	// Phone can immediately manage members in #Office after switching.
-	if err := phone.svc.AddChannelMember(ctx, officeCh.ChannelID, idPhone); err != nil {
-		t.Fatalf("AddChannelMember on #Office after switch: %v", err)
+	// Under member-only channels, phone (not yet in #Office) cannot self-join #Office,
+	// whereas an existing member (pcWork) can add phone to #Office cleanly.
+	if err := phone.svc.AddChannelMember(ctx, officeCh.ChannelID, idPhone); err == nil {
+		t.Fatalf("expected non-member self-join on #Office to be rejected")
 	}
-	if ch, _ := phone.svc.GetChannel(officeCh.ChannelID); ch == nil || !ch.HasMember(idPhone) {
-		t.Fatalf("expected phone added to #Office; got %+v", ch)
+	if err := pcWork.svc.AddChannelMember(ctx, officeCh.ChannelID, idPhone); err != nil {
+		t.Fatalf("pcWork.AddChannelMember on #Office after switch: %v", err)
 	}
+	waitUntil(t, 3*time.Second, "phone added to #Office by pcWork", func() bool {
+		ch, _ := phone.svc.GetChannel(officeCh.ChannelID)
+		return ch != nil && ch.HasMember(idPhone)
+	})
 }
 
 // Established group scanning a legacy token (SupportReverse == false) must be
@@ -317,4 +322,173 @@ func TestSmartPairingSoloCustomChannelGuard(t *testing.T) {
 	if ch, _ := devX.svc.GetChannel(notesCh.ChannelID); ch == nil {
 		t.Fatalf("expected X's #Notes channel preserved")
 	}
+}
+
+// Repro for user bug: Mac revokes all other devices, then iPhone re-scans Mac's QR.
+// Both online-revoked (iPhone knew it was revoked) and offline-revoked (iPhone still
+// had Mac active in same group) paths must un-revoke iPhone on Mac, restore it to the
+// default channel, and resume bidirectional messaging.
+func TestRePairPreviouslyRevokedDevice(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("mac revokes iphone while connected, then iphone rescans mac", func(t *testing.T) {
+		net := newMemNetwork()
+		mac := newRealStoreTestNode(t, net, "Mac", 10*1024*1024)
+		iphone := newRealStoreTestNode(t, net, "iPhone", 10*1024*1024)
+		idMac := mac.svc.Identity().DeviceID
+		idIPhone := iphone.svc.Identity().DeviceID
+
+		code1, _, err := mac.svc.CreatePairingCode(ctx, 120)
+		if err != nil {
+			t.Fatalf("mac.CreatePairingCode: %v", err)
+		}
+		if err := iphone.svc.JoinWithPairingCode(ctx, code1); err != nil {
+			t.Fatalf("initial pair: %v", err)
+		}
+
+		// Mac revokes iPhone (now Mac has 0 active peers).
+		if err := mac.svc.RevokeDevice(ctx, idIPhone); err != nil {
+			t.Fatalf("mac.RevokeDevice(iPhone): %v", err)
+		}
+		if hasActiveDevice(mac.svc, idIPhone) {
+			t.Fatalf("iPhone should be revoked on Mac immediately")
+		}
+
+		// Mac creates a new QR code and iPhone re-scans it.
+		code2, _, err := mac.svc.CreatePairingCode(ctx, 120)
+		if err != nil {
+			t.Fatalf("mac.CreatePairingCode (re-pair): %v", err)
+		}
+		if err := iphone.svc.JoinWithPairingCode(ctx, code2); err != nil {
+			t.Fatalf("iPhone re-pair JoinWithPairingCode: %v", err)
+		}
+
+		// Mac must see iPhone as active (Revoked == false) and in default channel.
+		if !hasActiveDevice(mac.svc, idIPhone) {
+			devs, _ := mac.svc.ListDevices(true)
+			t.Fatalf("Mac still hides re-paired iPhone! all devices=%+v", devs)
+		}
+		if !hasActiveDevice(iphone.svc, idMac) {
+			devs, _ := iphone.svc.ListDevices(true)
+			t.Fatalf("iPhone does not see Mac after re-pair! all devices=%+v", devs)
+		}
+		if defMac, _ := mac.svc.GetChannel(model.DefaultChannelID); defMac == nil || !defMac.HasMember(idIPhone) {
+			t.Fatalf("expected iPhone restored to Mac's default channel; got %+v", defMac)
+		}
+		if defIP, _ := iphone.svc.GetChannel(model.DefaultChannelID); defIP == nil || !defIP.HasMember(idIPhone) {
+			t.Fatalf("expected iPhone restored to its own default channel; got %+v", defIP)
+		}
+
+		// Bidirectional messaging must work again after re-pair.
+		msg, err := iphone.svc.SendText(ctx, "back after re-pair")
+		if err != nil {
+			t.Fatalf("iphone.SendText: %v", err)
+		}
+		waitUntil(t, 3*time.Second, "Mac receives message from re-paired iPhone", func() bool {
+			got, _ := mac.store.GetMessage(msg.MsgID)
+			return got != nil && got.TextBody == "back after re-pair"
+		})
+	})
+
+	t.Run("mac revokes iphone while offline (sameGroup), then iphone rescans mac", func(t *testing.T) {
+		net := newMemNetwork()
+		mac := newRealStoreTestNode(t, net, "Mac", 10*1024*1024)
+		iphone := newRealStoreTestNode(t, net, "iPhone", 10*1024*1024)
+		idMac := mac.svc.Identity().DeviceID
+		idIPhone := iphone.svc.Identity().DeviceID
+
+		code1, _, err := mac.svc.CreatePairingCode(ctx, 120)
+		if err != nil {
+			t.Fatalf("mac.CreatePairingCode: %v", err)
+		}
+		if err := iphone.svc.JoinWithPairingCode(ctx, code1); err != nil {
+			t.Fatalf("initial pair: %v", err)
+		}
+		// Keep Mac as an established group with a custom channel, just like the user's Mac.
+		if _, err := mac.svc.CreateChannel(ctx, "Mobile", []string{idMac}); err != nil {
+			t.Fatalf("mac.CreateChannel: %v", err)
+		}
+
+		// Partition iPhone offline, then Mac revokes iPhone so iPhone misses the revoke event.
+		iphone.tr.SetOffline(true)
+		if err := mac.svc.RevokeDevice(ctx, idIPhone); err != nil {
+			t.Fatalf("mac.RevokeDevice(iPhone): %v", err)
+		}
+		// Bring iPhone back online; iPhone still believes it is in Mac's group with Mac active.
+		iphone.tr.SetOffline(false)
+
+		code2, _, err := mac.svc.CreatePairingCode(ctx, 120)
+		if err != nil {
+			t.Fatalf("mac.CreatePairingCode (re-pair): %v", err)
+		}
+		if err := iphone.svc.JoinWithPairingCode(ctx, code2); err != nil {
+			t.Fatalf("iPhone re-pair JoinWithPairingCode: %v", err)
+		}
+
+		if !hasActiveDevice(mac.svc, idIPhone) {
+			devs, _ := mac.svc.ListDevices(true)
+			t.Fatalf("Mac still has iPhone revoked after same-group re-pair! devices=%+v", devs)
+		}
+		if !hasActiveDevice(iphone.svc, idMac) {
+			devs, _ := iphone.svc.ListDevices(true)
+			t.Fatalf("iPhone does not see Mac after same-group re-pair! devices=%+v", devs)
+		}
+		msg, err := mac.svc.SendText(ctx, "hello re-paired iphone")
+		if err != nil {
+			t.Fatalf("mac.SendText: %v", err)
+		}
+		waitUntil(t, 3*time.Second, "iPhone receives message from Mac after re-pair", func() bool {
+			got, _ := iphone.store.GetMessage(msg.MsgID)
+			return got != nil && got.TextBody == "hello re-paired iphone"
+		})
+	})
+
+	t.Run("iphone revokes mac while offline, then iphone rescans mac", func(t *testing.T) {
+		net := newMemNetwork()
+		mac := newRealStoreTestNode(t, net, "Mac", 10*1024*1024)
+		iphone := newRealStoreTestNode(t, net, "iPhone", 10*1024*1024)
+		idMac := mac.svc.Identity().DeviceID
+		idIPhone := iphone.svc.Identity().DeviceID
+
+		code1, _, err := mac.svc.CreatePairingCode(ctx, 120)
+		if err != nil {
+			t.Fatalf("mac.CreatePairingCode: %v", err)
+		}
+		if err := iphone.svc.JoinWithPairingCode(ctx, code1); err != nil {
+			t.Fatalf("initial pair: %v", err)
+		}
+
+		// Partition Mac offline; iPhone revokes Mac locally.
+		mac.tr.SetOffline(true)
+		if err := iphone.svc.RevokeDevice(ctx, idMac); err != nil {
+			t.Fatalf("iphone.RevokeDevice(Mac): %v", err)
+		}
+		mac.tr.SetOffline(false)
+
+		// Now iPhone scans Mac's QR code -> must un-revoke Mac on iPhone and restore connectivity.
+		code2, _, err := mac.svc.CreatePairingCode(ctx, 120)
+		if err != nil {
+			t.Fatalf("mac.CreatePairingCode: %v", err)
+		}
+		if err := iphone.svc.JoinWithPairingCode(ctx, code2); err != nil {
+			t.Fatalf("iphone.JoinWithPairingCode: %v", err)
+		}
+
+		if !hasActiveDevice(iphone.svc, idMac) {
+			devs, _ := iphone.svc.ListDevices(true)
+			t.Fatalf("iPhone still has Mac revoked after re-pair! devices=%+v", devs)
+		}
+		if !hasActiveDevice(mac.svc, idIPhone) {
+			devs, _ := mac.svc.ListDevices(true)
+			t.Fatalf("Mac does not see iPhone after re-pair! devices=%+v", devs)
+		}
+		msg, err := iphone.svc.SendText(ctx, "re-paired after local revoke")
+		if err != nil {
+			t.Fatalf("iphone.SendText: %v", err)
+		}
+		waitUntil(t, 3*time.Second, "Mac receives message after local revoke re-pair", func() bool {
+			got, _ := mac.store.GetMessage(msg.MsgID)
+			return got != nil && got.TextBody == "re-paired after local revoke"
+		})
+	})
 }

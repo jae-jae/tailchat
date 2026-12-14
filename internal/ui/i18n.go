@@ -524,14 +524,12 @@ type uiStrings struct {
 	// Channels (Scheme D1)
 	DefaultChannelName          string
 	ChannelsTitle               string
-	OtherChannelsTitle          string
 	CreateChannelTip            string
 	NewChannelTitle             string
 	ChannelNameLabel            string
 	ChannelNamePlace            string
 	ChannelInitialMembers       string
 	CreateChannelBtn            string
-	JoinChannelBtn              string
 	AllDevicesBtn               string
 	ToggleSidebar               string
 	ChannelSettingsTitle        string
@@ -560,7 +558,6 @@ type uiStrings struct {
 	ToastChannelRenameFailPref  string
 	ToastChannelDeleted         string
 	ToastChannelDeleteFailPref  string
-	ToastChannelJoined          string
 	ToastChannelMemberFailPref  string
 	ChannelEmptyTitleF          string
 	ChannelEmptySubtitle        string
@@ -869,14 +866,12 @@ var stringsEN = uiStrings{
 
 	DefaultChannelName:         "General",
 	ChannelsTitle:              "Channels",
-	OtherChannelsTitle:         "Other Channels",
 	CreateChannelTip:           "Create Channel",
 	NewChannelTitle:            "New Channel",
 	ChannelNameLabel:           "Channel Name",
 	ChannelNamePlace:           "e.g. Work, Photos, Media…",
 	ChannelInitialMembers:      "Members",
 	CreateChannelBtn:           "Create",
-	JoinChannelBtn:             "Join",
 	AllDevicesBtn:              "All Devices",
 	ToggleSidebar:              "Toggle Channels Sidebar",
 	ChannelSettingsTitle:       "Channel Settings",
@@ -905,7 +900,6 @@ var stringsEN = uiStrings{
 	ToastChannelRenameFailPref: "Failed to rename channel: ",
 	ToastChannelDeleted:        "Channel deleted",
 	ToastChannelDeleteFailPref: "Failed to delete channel: ",
-	ToastChannelJoined:         "Joined channel",
 	ToastChannelMemberFailPref: "Failed to update channel members: ",
 	ChannelEmptyTitleF:         "No messages in #%s yet",
 	ChannelEmptySubtitle:       "Type below or drop files here to share with channel members.",
@@ -1214,14 +1208,12 @@ var stringsZH = uiStrings{
 
 	DefaultChannelName:         "默认频道",
 	ChannelsTitle:              "频道",
-	OtherChannelsTitle:         "未加入的频道",
 	CreateChannelTip:           "新建频道",
 	NewChannelTitle:            "新建频道",
 	ChannelNameLabel:           "频道名称",
 	ChannelNamePlace:           "例如：工作、截图传输、影音…",
 	ChannelInitialMembers:      "选择成员设备",
 	CreateChannelBtn:           "创建",
-	JoinChannelBtn:             "加入",
 	AllDevicesBtn:              "全部设备",
 	ToggleSidebar:              "展开 / 收起频道栏",
 	ChannelSettingsTitle:       "频道设置",
@@ -1250,7 +1242,6 @@ var stringsZH = uiStrings{
 	ToastChannelRenameFailPref: "重命名频道失败：",
 	ToastChannelDeleted:        "已删除频道",
 	ToastChannelDeleteFailPref: "删除频道失败：",
-	ToastChannelJoined:         "已加入频道",
 	ToastChannelMemberFailPref: "更新频道成员失败：",
 	ChannelEmptyTitleF:         "#%s 暂无消息",
 	ChannelEmptySubtitle:       "在下方输入文字或拖入文件，发送给本频道成员。",

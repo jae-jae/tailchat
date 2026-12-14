@@ -23,7 +23,6 @@ type ViewSnapshot struct {
 	Locale                 Locale
 	Channels               []model.Channel
 	JoinedChannels         []model.Channel
-	OtherChannels          []model.Channel
 	ActiveChannelID        string
 	UnreadCounts           map[string]int
 	Messages               []model.Message
@@ -650,9 +649,10 @@ func (s *State) Snapshot() ViewSnapshot {
 	connTxt := formatConnectivityLabel(loc, onlineCount, hasCustomDirect, hasLANDirect, hasP2PDirect, hasDERP)
 
 	activeID := model.NormalizeChannelID(s.activeChannelID)
-	channels := make([]model.Channel, len(s.channels))
+	joinedChannels := filterJoinedChannels(s.channels, s.identity.DeviceID)
+	channels := make([]model.Channel, len(joinedChannels))
 	var activeCh *model.Channel
-	for i, ch := range s.channels {
+	for i, ch := range joinedChannels {
 		cCopy := ch.Clone()
 		channels[i] = cCopy
 		if cCopy.ChannelID == activeID {
@@ -660,7 +660,6 @@ func (s *State) Snapshot() ViewSnapshot {
 			activeCh = &chVal
 		}
 	}
-	joinedChannels, otherChannels := splitChannels(channels, s.identity.DeviceID)
 	unreadCounts := make(map[string]int, len(s.unreadCounts))
 	for k, v := range s.unreadCounts {
 		if v > 0 {
@@ -724,7 +723,6 @@ func (s *State) Snapshot() ViewSnapshot {
 		Locale:                 loc,
 		Channels:               channels,
 		JoinedChannels:         joinedChannels,
-		OtherChannels:          otherChannels,
 		ActiveChannelID:        activeID,
 		UnreadCounts:           unreadCounts,
 		Messages:               msgs,
@@ -1481,15 +1479,14 @@ func sortChannels(chs []model.Channel) []model.Channel {
 	return out
 }
 
-func splitChannels(channels []model.Channel, selfDeviceID string) (joined, other []model.Channel) {
+func filterJoinedChannels(channels []model.Channel, selfDeviceID string) []model.Channel {
+	var joined []model.Channel
 	for _, ch := range channels {
 		if ch.HasMember(selfDeviceID) {
 			joined = append(joined, ch.Clone())
-		} else {
-			other = append(other, ch.Clone())
 		}
 	}
-	return joined, other
+	return joined
 }
 
 func (s *State) reconcileActiveChannelLocked() (bool, string) {
@@ -1498,7 +1495,7 @@ func (s *State) reconcileActiveChannelLocked() (bool, string) {
 		s.activeChannelID = model.DefaultChannelID
 		return cur != model.DefaultChannelID, model.DefaultChannelID
 	}
-	joined, _ := splitChannels(s.channels, s.identity.DeviceID)
+	joined := filterJoinedChannels(s.channels, s.identity.DeviceID)
 	for _, ch := range joined {
 		if ch.ChannelID == cur {
 			s.activeChannelID = cur

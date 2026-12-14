@@ -281,8 +281,14 @@ func TestTVPagesChannelsSwitchAndJoin(t *testing.T) {
 		t.Fatalf("expected focus on default channel, got zone=%v key=%q", app.tv.nav.Zone(), app.tv.nav.FocusedKey())
 	}
 
-	if !tester.HasText("默认频道") || !tester.HasText("客厅电影") || !tester.HasText("音乐分享") {
-		t.Fatalf("expected joined and other channels to render; texts=%v", tester.Texts())
+	if !tester.HasText("默认频道") || !tester.HasText("客厅电影") {
+		t.Fatalf("expected joined channels to render; texts=%v", tester.Texts())
+	}
+	// Member-only channels: unjoined "音乐分享" must NOT be shown on TV.
+	for _, hidden := range []string{"未加入的频道", "音乐分享"} {
+		if tester.HasText(hidden) {
+			t.Fatalf("unjoined channel text %q must not appear on TV; texts=%v", hidden, tester.Texts())
+		}
 	}
 	tvShot(t, tester, "pages-channels-dark")
 
@@ -291,39 +297,17 @@ func TestTVPagesChannelsSwitchAndJoin(t *testing.T) {
 	if got := app.tv.nav.FocusedKey(); got != "tv-ch-joined-ch-movies" {
 		t.Fatalf("expected focus on ch-movies, got %q", got)
 	}
+	// Moving down again stays on ch-movies (no unjoined channel row below it).
+	tvPress(tester, mygoui.KeyDown)
+	if got := app.tv.nav.FocusedKey(); got != "tv-ch-joined-ch-movies" {
+		t.Fatalf("expected focus to stay on ch-movies with no unjoined rows, got %q", got)
+	}
 	tvPress(tester, mygoui.KeyEnter)
 	if got := app.state.ActiveChannelID(); got != "ch-movies" {
 		t.Fatalf("active channel = %q, want ch-movies", got)
 	}
 	if app.tv.section != tvSectionMessages {
 		t.Fatalf("section = %v, want tvSectionMessages", app.tv.section)
-	}
-
-	// Switch back to Channels and test Join on an other-channel row (音乐分享).
-	app.tv.section = tvSectionChannels
-	tester.Frame()
-	if app.tv.nav.Zone() != tvGroupContent {
-		tvPress(tester, mygoui.KeyRight)
-	}
-	tvPress(tester, mygoui.KeyDown) // to ch-music (other channel)
-	if got := app.tv.nav.FocusedKey(); got != "tv-ch-other-ch-music" {
-		t.Fatalf("expected focus on ch-music join row, got %q", got)
-	}
-	tvPress(tester, mygoui.KeyEnter)
-
-	snap := app.state.Snapshot()
-	foundJoined := false
-	for _, ch := range snap.JoinedChannels {
-		if ch.ChannelID == "ch-music" {
-			foundJoined = true
-			break
-		}
-	}
-	if !foundJoined {
-		t.Fatalf("expected ch-music in JoinedChannels after Join, got %+v", snap.JoinedChannels)
-	}
-	if got := app.state.ActiveChannelID(); got != "ch-music" {
-		t.Fatalf("expected active channel switched to ch-music after Join, got %q", got)
 	}
 	if app.tvChannelsBack() {
 		t.Fatalf("tvChannelsBack() should return false")

@@ -3465,8 +3465,9 @@ func TestStateChannelsSwitchingUnreadAndFallback(t *testing.T) {
 	if len(snap.JoinedChannels) != 2 || snap.JoinedChannels[0].ChannelID != model.DefaultChannelID || snap.JoinedChannels[1].ChannelID != "ch-work" {
 		t.Fatalf("unexpected JoinedChannels: %+v", snap.JoinedChannels)
 	}
-	if len(snap.OtherChannels) != 1 || snap.OtherChannels[0].ChannelID != "ch-other" {
-		t.Fatalf("unexpected OtherChannels: %+v", snap.OtherChannels)
+	// Member-only channels: unjoined ch-other must not be exposed in snapshot Channels.
+	if len(snap.Channels) != 2 {
+		t.Fatalf("expected only joined channels in snap.Channels, got %+v", snap.Channels)
 	}
 	if snap.OnlineCount != 1 || snap.ChannelOnlineCount != 1 {
 		t.Fatalf("expected pool & default channel online=1, got pool=%d ch=%d", snap.OnlineCount, snap.ChannelOnlineCount)
@@ -3611,19 +3612,19 @@ func TestDesktopSchemeD1SidebarResponsiveCollapseAndToggle(t *testing.T) {
 	if !app.sidebarExpanded {
 		t.Fatalf("expected sidebarExpanded=true at 760px width")
 	}
-	for _, want := range []string{"频道", "默认频道", "未加入的频道", "Photos", "加入", "全部设备"} {
+	for _, want := range []string{"频道", "默认频道", "全部设备"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected wide D1 layout to render %q; texts=%v", want, tt.Texts())
 		}
 	}
-
-	// One-click Join moves Photos from OtherChannels to JoinedChannels.
-	if err := tt.Click("加入"); err != nil {
-		t.Fatalf("click 加入 on unjoined channel: %v", err)
+	// Member-only channels: unjoined channel "Photos" must NOT appear and no self-join button exists.
+	for _, hidden := range []string{"未加入的频道", "Photos", "加入"} {
+		if tt.HasText(hidden) {
+			t.Fatalf("unjoined channel text %q must not render in desktop sidebar; texts=%v", hidden, tt.Texts())
+		}
 	}
-	tt.Frame()
-	if len(state.Snapshot().OtherChannels) != 0 || len(state.Snapshot().JoinedChannels) != 2 {
-		t.Fatalf("expected Photos joined; joined=%d other=%d", len(state.Snapshot().JoinedChannels), len(state.Snapshot().OtherChannels))
+	if len(state.Snapshot().JoinedChannels) != 1 {
+		t.Fatalf("expected only 1 joined channel, got %d", len(state.Snapshot().JoinedChannels))
 	}
 
 	// Render 2x light & dark snapshots at 760x740 without error.

@@ -77,7 +77,6 @@ type App struct {
 	sidebarExpanded           bool
 	sidebarManualCollapsed    bool
 	lastViewportNarrow        bool
-	otherChannelsCollapsed    bool
 	channelMembersOpen        bool
 	channelMembersErr         string
 	channelMembersBusy        bool
@@ -1114,7 +1113,7 @@ func (a *App) renderChannelSidebar(
 					}
 				})
 
-			// Scrollable joined & unjoined channels list.
+			// Scrollable joined channels list (member-only: unjoined channels are hidden).
 			mygoui.Scroll(c.Key("sidebar-channels-scroll")).
 				Grow(1).
 				MinHeight(0).
@@ -1123,37 +1122,6 @@ func (a *App) renderChannelSidebar(
 					mygoui.Column(c).Padding(2, 8, 8, 8).Gap(3).FillWidth().Children(func() {
 						for _, ch := range snap.JoinedChannels {
 							a.renderJoinedChannelRow(c, snap, ch)
-						}
-
-						if len(snap.OtherChannels) > 0 {
-							chevron := iconChevronDown
-							if a.otherChannelsCollapsed {
-								chevron = iconChevronRight
-							}
-							secBtn := mygoui.ButtonBase(c.Key("btn-toggle-other-channels"))
-							secBtn.Padding(10, 4, 4, 4).
-								Gap(4).
-								AlignItems(mygoui.Center).
-								FillWidth().
-								Cursor(mygoui.CursorPointer).
-								Label(t.OtherChannelsTitle).
-								Children(func() {
-									mygoui.Icon(c, chevron).Size(12, 12).TextColor(p.InkMuted)
-									mygoui.Text(c, t.OtherChannelsTitle).
-										FontSize(11).
-										FontWeight(600).
-										TextColor(p.InkMuted).
-										NoWrap()
-								})
-							if secBtn.Clicked() {
-								a.otherChannelsCollapsed = !a.otherChannelsCollapsed
-							}
-
-							if !a.otherChannelsCollapsed {
-								for _, ch := range snap.OtherChannels {
-									a.renderOtherChannelRow(c, snap, ch)
-								}
-							}
 						}
 					})
 				})
@@ -1309,65 +1277,6 @@ func (a *App) renderJoinedChannelRow(c *mygoui.Context, snap ViewSnapshot, ch mo
 	if btn.Clicked() {
 		a.selectChannelAsync(ch.ChannelID)
 	}
-}
-
-func (a *App) renderOtherChannelRow(c *mygoui.Context, snap ViewSnapshot, ch model.Channel) {
-	p := zenPal(c)
-	t := tr(snap.Locale)
-	name := ChannelDisplayName(ch, snap.Locale)
-
-	mygoui.Row(c.Key("ch-other-" + ch.ChannelID)).
-		Height(32).
-		FillWidth().
-		Padding(0, 6, 0, 8).
-		Gap(5).
-		Radius(8).
-		AlignItems(mygoui.Center).
-		Children(func() {
-			mygoui.Icon(c, iconHash).Size(12, 12).TextColor(p.InkMuted)
-			mygoui.Text(c, name).
-				FontSize(12).
-				TextColor(p.InkSecondary).
-				Grow(1).
-				MinWidth(0).
-				SingleLine()
-
-			joinBtn := mygoui.ButtonBase(c.Key("btn-join-ch-" + ch.ChannelID))
-			jBg := p.Surface
-			jFg := p.Accent
-			if joinBtn.Pressed() {
-				jBg = p.AccentSoftPress
-			} else if joinBtn.Hovered() {
-				jBg = p.AccentSoft
-			}
-			joinBtn.Height(22).
-				Padding(0, 8).
-				Radius(99).
-				Background(jBg).
-				Border(1, p.AccentBorder).
-				Justify(mygoui.Center).
-				AlignItems(mygoui.Center).
-				Shrink(0).
-				Cursor(mygoui.CursorPointer).
-				Label(t.JoinChannelBtn).
-				Children(func() {
-					mygoui.Text(c, t.JoinChannelBtn).
-						FontSize(10.5).
-						FontWeight(600).
-						TextColor(jFg).
-						NoWrap()
-				})
-			if joinBtn.Clicked() {
-				chID := ch.ChannelID
-				selfID := snap.Identity.DeviceID
-				a.dispatchAsync(func() {
-					if err := a.state.AddChannelMember(context.Background(), chID, selfID); err == nil {
-						a.state.SelectChannel(chID)
-						a.state.SetToast(t.ToastChannelJoined, false)
-					}
-				})
-			}
-		})
 }
 
 func (a *App) renderHeaderActions(c *mygoui.Context, snap ViewSnapshot, compact bool) (mygoui.Element, mygoui.Element, mygoui.Element) {

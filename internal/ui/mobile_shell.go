@@ -1737,29 +1737,6 @@ func (a *App) renderMobileChannelListView(
 			Wrap().
 			Padding(0, 4, 0, 4)
 	}
-
-	if len(snap.OtherChannels) > 0 {
-		mygoui.Column(c.Key("mobile-other-channels-section")).FillWidth().Gap(8).Children(func() {
-			mygoui.Text(c, t.OtherChannelsTitle).
-				FontSize(12.5).
-				FontWeight(600).
-				TextColor(p.InkSecondary).
-				Padding(2, 4, 0, 4)
-
-			mygoui.Column(c.Key("mobile-other-channels-card")).
-				FillWidth().
-				Radius(18).
-				Background(p.Surface).
-				Border(1, p.Border).
-				Clip().
-				Dividers(1, p.Border).
-				Children(func() {
-					for _, ch := range snap.OtherChannels {
-						a.renderMobileOtherChannelRow(c, snap, ch, p, t, mt)
-					}
-				})
-		})
-	}
 }
 
 func (a *App) renderMobileJoinedChannelRow(
@@ -1971,77 +1948,6 @@ func (a *App) renderMobileJoinedChannelRow(
 				})
 		}
 	})
-}
-
-func (a *App) renderMobileOtherChannelRow(
-	c *mygoui.Context,
-	snap ViewSnapshot,
-	ch model.Channel,
-	p *zenPalette,
-	t uiStrings,
-	mt mobileStrings,
-) {
-	dispName := ChannelDisplayName(ch, snap.Locale)
-	mygoui.Row(c.Key("mobile-other-ch-"+ch.ChannelID)).
-		FillWidth().
-		Padding(10, 14).
-		Gap(10).
-		AlignItems(mygoui.Center).
-		Children(func() {
-			mygoui.Row(c).
-				Size(32, 32).
-				Radius(10).
-				Background(p.SurfaceSubtle).
-				Border(1, p.Border).
-				Justify(mygoui.Center).
-				AlignItems(mygoui.Center).
-				Shrink(0).
-				Children(func() {
-					mygoui.Icon(c, iconHash).Size(15, 15).TextColor(p.InkMuted)
-				})
-
-			mygoui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				mygoui.Text(c, dispName).
-					FontSize(14).
-					FontWeight(600).
-					TextColor(p.Ink).
-					SingleLine()
-				mygoui.Text(c, mt.MemberCount(len(ch.Members))).
-					FontSize(11.5).
-					TextColor(p.InkSecondary).
-					SingleLine()
-			})
-
-			joinBtn := mygoui.ButtonBase(c.Key("mobile-ch-join-" + ch.ChannelID))
-			joinBg := p.AccentSolid
-			if a.mobile.channelSheetBusy {
-				joinBg = p.InkMuted
-			} else if joinBtn.Pressed() {
-				joinBg = p.AccentPressed
-			}
-			joinBtn.Height(32).
-				Padding(0, 14).
-				Radius(99).
-				Background(joinBg).
-				Justify(mygoui.Center).
-				AlignItems(mygoui.Center).
-				Shrink(0).
-				Disabled(a.mobile.channelSheetBusy).
-				Label(t.JoinChannelBtn)
-			if !a.mobile.channelSheetBusy {
-				joinBtn.Cursor(mygoui.CursorPointer)
-			}
-			joinBtn.Children(func() {
-				mygoui.Text(c, t.JoinChannelBtn).
-					FontSize(12.5).
-					FontWeight(600).
-					TextColor(mygoui.Hex("#FFFFFF")).
-					NoWrap()
-			})
-			if joinBtn.Clicked() && !a.mobile.channelSheetBusy {
-				a.joinMobileChannelAsync(ch.ChannelID, snap.Identity.DeviceID)
-			}
-		})
 }
 
 func (a *App) renderMobileChannelCreateView(
@@ -2386,29 +2292,6 @@ func (a *App) deleteMobileChannelAsync(channelID string) {
 		a.asyncMu.Lock()
 		a.mobile.pendingChActionDone = true
 		a.mobile.pendingChActionKind = "delete"
-		if err != nil {
-			a.mobile.pendingChActionErr = err.Error()
-		} else {
-			a.mobile.pendingChActionErr = ""
-		}
-		a.asyncMu.Unlock()
-		a.invalidate()
-	})
-	a.drainMobileAsync()
-}
-
-func (a *App) joinMobileChannelAsync(channelID, selfDeviceID string) {
-	a.mobile.channelSheetErr = ""
-	a.mobile.channelSheetBusy = true
-	a.dispatchAsync(func() {
-		err := a.state.AddChannelMember(context.Background(), channelID, selfDeviceID)
-		if err == nil {
-			a.state.SelectChannel(channelID)
-			a.state.SetToast(tr(a.state.Locale()).ToastChannelJoined, false)
-		}
-		a.asyncMu.Lock()
-		a.mobile.pendingChActionDone = true
-		a.mobile.pendingChActionKind = "join"
 		if err != nil {
 			a.mobile.pendingChActionErr = err.Error()
 		} else {

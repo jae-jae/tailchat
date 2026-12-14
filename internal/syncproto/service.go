@@ -546,15 +546,18 @@ func (s *Service) UpdateDERP(ctx context.Context, derp model.DERPConfig) error {
 
 // --- Channels ---
 
-// ListChannels returns all non-deleted channels from the local store.
+// ListChannels returns all non-deleted channels that this device belongs to.
 func (s *Service) ListChannels() ([]model.Channel, error) {
 	channels, err := s.store.ListChannels(false)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]model.Channel, len(channels))
-	for i, ch := range channels {
-		out[i] = ch.Clone()
+	selfID := s.Identity().DeviceID
+	out := make([]model.Channel, 0, len(channels))
+	for _, ch := range channels {
+		if ch.HasMember(selfID) {
+			out = append(out, ch.Clone())
+		}
 	}
 	return out, nil
 }
@@ -685,6 +688,10 @@ func (s *Service) RenameChannel(ctx context.Context, channelID, newName string) 
 		s.memberMu.Unlock()
 		return fmt.Errorf("channel %s not found", chID)
 	}
+	if !ch.HasMember(id.DeviceID) {
+		s.memberMu.Unlock()
+		return fmt.Errorf("only channel members can rename channel %s", chID)
+	}
 	ev := model.ChannelEvent{
 		EventID:        model.NewULID(),
 		GroupID:        id.GroupID,
@@ -731,6 +738,10 @@ func (s *Service) DeleteChannel(ctx context.Context, channelID string) error {
 		s.memberMu.Unlock()
 		return fmt.Errorf("channel %s not found", chID)
 	}
+	if !ch.HasMember(id.DeviceID) {
+		s.memberMu.Unlock()
+		return fmt.Errorf("only channel members can delete channel %s", chID)
+	}
 	ev := model.ChannelEvent{
 		EventID:        model.NewULID(),
 		GroupID:        id.GroupID,
@@ -776,6 +787,10 @@ func (s *Service) AddChannelMember(ctx context.Context, channelID, deviceID stri
 	if ch == nil || ch.Deleted {
 		s.memberMu.Unlock()
 		return fmt.Errorf("channel %s not found", chID)
+	}
+	if !ch.HasMember(id.DeviceID) {
+		s.memberMu.Unlock()
+		return fmt.Errorf("only channel members can add devices to channel %s", chID)
 	}
 	dev, err := s.store.GetDevice(deviceID)
 	if err != nil {
@@ -844,6 +859,10 @@ func (s *Service) RemoveChannelMember(ctx context.Context, channelID, deviceID s
 	if ch == nil || ch.Deleted {
 		s.memberMu.Unlock()
 		return fmt.Errorf("channel %s not found", chID)
+	}
+	if !ch.HasMember(id.DeviceID) {
+		s.memberMu.Unlock()
+		return fmt.Errorf("only channel members can remove devices from channel %s", chID)
 	}
 	if !ch.HasMember(deviceID) {
 		s.memberMu.Unlock()
@@ -1505,6 +1524,9 @@ func (s *Service) CreateChannelPairingCode(ctx context.Context, channelID string
 		if ch == nil || ch.Deleted {
 			return "", model.PairingToken{}, fmt.Errorf("channel %s not found", chID)
 		}
+		if !ch.HasMember(s.Identity().DeviceID) {
+			return "", model.PairingToken{}, fmt.Errorf("only channel members can create a pairing code for channel %s", chID)
+		}
 	}
 	if ttlSeconds <= 0 {
 		ttlSeconds = 300
@@ -1605,7 +1627,11 @@ func (s *Service) JoinWithPairingCodeWithOptions(ctx context.Context, code strin
 	mode := PairModeJoin
 	switch {
 	case sameGroup:
-		mode = PairModeSameGroup
+		if selfDev, err := s.store.GetDevice(id.DeviceID); err == nil && selfDev != nil && selfDev.Revoked {
+			mode = PairModeJoin
+		} else {
+			mode = PairModeSameGroup
+		}
 	case localSolo:
 		mode = PairModeJoin
 	case !tok.SupportReverse:
@@ -1682,18 +1708,20 @@ func (s *Service) JoinWithPairingCodeWithOptions(ctx context.Context, code strin
 		return errors.New(resp.Error)
 	}
 
-	// Same-group idempotent pairing: keep group untouched, optionally add to custom channel.
-	if mode == PairModeSameGroup {
+	// Same-group idempotent pairing: only when the listener confirmed PairModeSameGroup
+	// (if the listener discovered this peer was revoked, it replies with Mode=PairModeJoin
+	// and full credentials/events so we fall through to adoptGroupCredentialsAndEvents).
+	if resp.Mode == PairModeSameGroup {
+		if err := s.ensureSameGroupPeerActive(ctx, tok.HostDevID, resp.Devices, opts.TargetChannelID); err != nil {
+			return err
+		}
+		if len(resp.ChannelEvents) > 0 {
+			s.applyChannelEvents(ctx, resp.ChannelEvents, tok.HostDevID)
+		}
 		targetCh := model.NormalizeChannelID(opts.TargetChannelID)
 		if targetCh != "" && targetCh != model.DefaultChannelID {
 			if err := s.AddChannelMember(ctx, targetCh, tok.HostDevID); err != nil {
 				return err
-			}
-		}
-		if tok.ChannelID != "" {
-			tokCh := model.NormalizeChannelID(tok.ChannelID)
-			if tokCh != "" && tokCh != model.DefaultChannelID {
-				_ = s.AddChannelMember(ctx, tokCh, id.DeviceID)
 			}
 		}
 		return nil
@@ -1752,15 +1780,81 @@ func (s *Service) JoinWithPairingCodeWithOptions(ctx context.Context, code strin
 		return nil
 	}
 
-	// Forward join: adopt the listener's group credentials and events.
-	return s.adoptGroupCredentialsAndEvents(
+	// Forward join (or same-group re-admission upgraded to PairModeJoin by listener):
+	// adopt the listener's group credentials and events.
+	if err := s.adoptGroupCredentialsAndEvents(
 		tok.HostDevID,
 		resp.GroupID,
 		resp.GroupPublicKey,
 		resp.GroupPrivateKey,
 		resp.MemberEvents,
 		resp.ChannelEvents,
-	)
+	); err != nil {
+		return err
+	}
+	if sameGroup {
+		if err := s.ensureSameGroupPeerActive(ctx, tok.HostDevID, resp.Devices, opts.TargetChannelID); err != nil {
+			return err
+		}
+		targetCh := model.NormalizeChannelID(opts.TargetChannelID)
+		if targetCh != "" && targetCh != model.DefaultChannelID {
+			if err := s.AddChannelMember(ctx, targetCh, tok.HostDevID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ensureSameGroupPeerActive re-admits hostDevID if the local store currently marks
+// it as missing or revoked (e.g. local device previously revoked host while host was
+// offline, then re-scanned host's QR code).
+func (s *Service) ensureSameGroupPeerActive(
+	ctx context.Context,
+	hostDevID string,
+	remoteDevices []model.Device,
+	targetChannelID string,
+) error {
+	existing, err := s.store.GetDevice(hostDevID)
+	if err != nil {
+		return err
+	}
+	if existing != nil && !existing.Revoked {
+		return nil
+	}
+	var hostDev *model.Device
+	for i := range remoteDevices {
+		if remoteDevices[i].DeviceID == hostDevID {
+			cp := remoteDevices[i]
+			hostDev = &cp
+			break
+		}
+	}
+	if hostDev == nil && existing != nil {
+		cp := *existing
+		hostDev = &cp
+	}
+	if hostDev == nil || !model.VerifyEd25519KeyLength(hostDev.SignPublicKey) {
+		return nil
+	}
+	if _, _, _, _, err := s.admitPeerToOwnGroup(
+		ctx,
+		hostDev.DeviceID,
+		hostDev.Name,
+		hostDev.Platform,
+		hostDev.SignPublicKey,
+		hostDev.Route,
+		targetChannelID,
+	); err != nil {
+		return err
+	}
+	s.refreshTransportPeers()
+	s.emit(model.AppEvent{Type: model.EventDevicesUpdated})
+	s.emit(model.AppEvent{Type: model.EventChannelsUpdated})
+	s.goBackground(func(bgCtx context.Context) {
+		s.syncAllPeers(bgCtx)
+	})
+	return nil
 }
 
 // adoptGroupCredentialsAndEvents switches this device to the supplied group credentials
@@ -1907,13 +2001,16 @@ func (s *Service) RevokeDevice(ctx context.Context, deviceID string) error {
 		return errors.New("cannot revoke self device")
 	}
 
+	s.memberMu.Lock()
+	createdAt := s.nextMemberEventCreatedAtLocked(id.GroupID, deviceID)
+	s.memberMu.Unlock()
 	ev := model.MemberEvent{
 		EventID:        model.NewULID(),
 		GroupID:        id.GroupID,
 		Kind:           model.MemberEventRevoke,
 		TargetDeviceID: deviceID,
 		IssuerDeviceID: id.DeviceID,
-		CreatedAt:      time.Now().UnixMilli(),
+		CreatedAt:      createdAt,
 	}
 	if err := model.SignMemberEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
 		return fmt.Errorf("sign revoke event: %w", err)
