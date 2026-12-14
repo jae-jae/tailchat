@@ -1274,25 +1274,65 @@ func (a *App) renderPairingJoinTab(c *mygoui.Context, loc Locale) {
 				})
 
 				if (joinBtn.Clicked() || in.Submitted()) && canJoin {
-					code := strings.TrimSpace(a.joinCodeInput)
-					a.joining = true
-					a.pairErr = ""
-					a.dispatchAsync(func() {
-						err := a.state.JoinWithPairingCode(context.Background(), code)
-						a.asyncMu.Lock()
-						a.pendingJoinDone = true
-						if err != nil {
-							a.pendingJoinErr = err.Error()
-						} else {
-							a.pendingJoinErr = ""
-						}
-						a.asyncMu.Unlock()
-						if a.win != nil {
-							a.win.Invalidate()
-						}
-					})
+					a.submitPairingJoin(a.joinCodeInput)
 				}
 			})
+
+			if a.pairConflict != nil {
+				cf := a.pairConflict
+				remoteName := strings.TrimSpace(cf.RemoteHostName)
+				if remoteName == "" {
+					remoteName = "TailChat"
+				}
+				mygoui.Column(c.Key("desktop-pair-conflict")).
+					FillWidth().
+					Padding(12).
+					Gap(8).
+					Radius(12).
+					Background(p.DangerSoft).
+					Border(1, p.DangerBorder).
+					Children(func() {
+						mygoui.Text(c, t.PairConflictTitle).FontSize(13).Bold().TextColor(p.Danger)
+						mygoui.Text(c, fmt.Sprintf(t.PairConflictBodyF, cf.LocalDeviceCount, remoteName, cf.RemoteDeviceCount)).
+							FontSize(12).
+							TextColor(p.Ink).
+							Wrap()
+						mygoui.Row(c).Gap(8).Justify(mygoui.End).FillWidth().Children(func() {
+							cancelBtn := mygoui.ButtonBase(c.Key("btn-pair-conflict-cancel")).
+								Height(34).
+								Padding(0, 14).
+								Radius(99).
+								Background(p.Surface).
+								Border(1, p.BorderStrong).
+								Justify(mygoui.Center).
+								AlignItems(mygoui.Center).
+								Cursor(mygoui.CursorPointer).
+								Label(t.Cancel).
+								Children(func() {
+									mygoui.Text(c, t.Cancel).FontSize(12).FontWeight(600).TextColor(p.Ink).NoWrap()
+								})
+							if cancelBtn.Clicked() {
+								a.cancelPairingConflict()
+							}
+
+							confirmBtn := mygoui.ButtonBase(c.Key("btn-pair-conflict-confirm")).
+								Height(34).
+								Padding(0, 14).
+								Radius(99).
+								Background(p.DangerSolid).
+								Justify(mygoui.Center).
+								AlignItems(mygoui.Center).
+								Cursor(mygoui.CursorPointer).
+								Label(t.PairConflictConfirm).
+								Children(func() {
+									mygoui.Text(c, t.PairConflictConfirm).FontSize(12).FontWeight(600).TextColor(p.SelfBubbleInk).NoWrap()
+								})
+							if confirmBtn.Clicked() {
+								a.confirmPairingConflictSwitch()
+							}
+						})
+					})
+			}
 		})
 }
 

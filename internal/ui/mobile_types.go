@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"strings"
 
@@ -69,6 +70,7 @@ type mobileState struct {
 	deviceSheetID         string
 	deviceAddrSheetOpen   bool
 	deviceUnpairSheetOpen bool
+	pairConflictSheetOpen bool
 
 	refreshState    mygoui.RefreshState
 	scrollState     mygoui.ScrollState
@@ -170,7 +172,7 @@ func (a *App) openMobileChannelSheet() {
 // openMobileQRSheet opens the mobile QR pairing bottom sheet on the chosen tab (0=My QR, 1=Paste Code),
 // automatically targeting the active custom channel when opened from This Channel mode.
 func (a *App) mobileDeviceSheetShown() bool {
-	return a.mobile.deviceSheetOpen || a.mobile.deviceAddrSheetOpen || a.mobile.deviceUnpairSheetOpen
+	return a.mobile.deviceSheetOpen || a.mobile.deviceAddrSheetOpen || a.mobile.deviceUnpairSheetOpen || a.mobile.pairConflictSheetOpen
 }
 
 func (a *App) openMobileQRSheet(tab int) {
@@ -333,26 +335,66 @@ func (a *App) drainMobileAsync() {
 	}
 }
 
-// submitPairingJoin parses and joins a pairing code asynchronously (reused by mobile scan & paste).
+// submitPairingJoin parses and joins a pairing code asynchronously (reused by mobile, desktop & TV).
 func (a *App) submitPairingJoin(rawCode string) {
+	targetCh := model.DefaultChannelID
+	if a.state != nil {
+		targetCh = a.state.ActiveChannelID()
+	}
+	a.submitPairingJoinWithOptions(rawCode, model.JoinPairingOptions{
+		TargetChannelID: targetCh,
+	})
+}
+
+func (a *App) submitPairingJoinWithOptions(rawCode string, opts model.JoinPairingOptions) {
 	code := strings.TrimSpace(rawCode)
 	if code == "" || a.joining {
 		return
 	}
 	a.joining = true
 	a.pairErr = ""
-	a.runAsync(func() {
-		err := a.state.JoinWithPairingCode(context.Background(), code)
+	a.pairConflict = nil
+	a.mobile.pairConflictSheetOpen = false
+	a.dispatchAsync(func() {
+		err := a.state.JoinWithPairingCodeWithOptions(context.Background(), code, opts)
+		var conflictErr *model.PairingGroupConflictError
 		a.asyncMu.Lock()
 		a.pendingJoinDone = true
-		if err != nil {
+		if errors.As(err, &conflictErr) {
+			a.pendingJoinConflict = conflictErr
+			a.pendingJoinErr = ""
+		} else if err != nil {
 			a.pendingJoinErr = err.Error()
+			a.pendingJoinConflict = nil
 		} else {
 			a.pendingJoinErr = ""
+			a.pendingJoinConflict = nil
 		}
 		a.asyncMu.Unlock()
 		a.invalidate()
 	})
+}
+
+func (a *App) confirmPairingConflictSwitch() {
+	if a.pairConflict == nil {
+		return
+	}
+	code := a.pairConflict.Code
+	a.pairConflict = nil
+	a.mobile.pairConflictSheetOpen = false
+	targetCh := model.DefaultChannelID
+	if a.state != nil {
+		targetCh = a.state.ActiveChannelID()
+	}
+	a.submitPairingJoinWithOptions(code, model.JoinPairingOptions{
+		TargetChannelID: targetCh,
+		ForceSwitch:     true,
+	})
+}
+
+func (a *App) cancelPairingConflict() {
+	a.pairConflict = nil
+	a.mobile.pairConflictSheetOpen = false
 }
 
 // mobileStrings holds concise localized strings tailored for the mobile UI.

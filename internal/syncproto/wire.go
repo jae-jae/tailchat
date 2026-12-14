@@ -96,8 +96,16 @@ type ChunkResponse struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// PairRequest is sent by a joining device over the temporary PairingPort connection.
+// Pairing handshake modes carried by PairRequest.Mode / PairResponse.Mode.
+const (
+	PairModeJoin      = ""           // Standard forward join: scanner adopts listener's group
+	PairModeInvite    = "invite"     // Reverse invite: established scanner invites solo listener into scanner's group
+	PairModeSameGroup = "same_group" // Both devices already belong to the same group
+)
+
+// PairRequest is sent by a scanning/joining device over the temporary PairingPort connection.
 type PairRequest struct {
+	Mode          string            `json:"mode,omitempty"`
 	Secret        string            `json:"secret"`
 	DeviceID      string            `json:"device_id"`
 	DeviceName    string            `json:"device_name"`
@@ -106,16 +114,53 @@ type PairRequest struct {
 	Route         model.RouteRecord `json:"route"`
 }
 
-// PairResponse is returned by the pairing host upon verifying PairRequest.
+// PairInviteTarget carries a solo listener's verified device identity back to an
+// established scanner during reverse-invite pairing.
+type PairInviteTarget struct {
+	DeviceID      string            `json:"device_id"`
+	DeviceName    string            `json:"device_name"`
+	Platform      string            `json:"platform"`
+	SignPublicKey []byte            `json:"sign_public_key"`
+	Route         model.RouteRecord `json:"route"`
+}
+
+// PairConflictInfo reports the listener's live group summary when it is no longer solo.
+type PairConflictInfo struct {
+	HostName          string `json:"host_name,omitempty"`
+	GroupSize         int    `json:"group_size,omitempty"`
+	HasCustomChannels bool   `json:"has_custom_channels,omitempty"`
+}
+
+// PairResponse is returned by the pairing listener upon verifying PairRequest.
 type PairResponse struct {
 	OK              bool                 `json:"ok"`
+	Mode            string               `json:"mode,omitempty"`
 	Error           string               `json:"error,omitempty"`
+	Conflict        *PairConflictInfo    `json:"conflict,omitempty"`
+	InviteTarget    *PairInviteTarget    `json:"invite_target,omitempty"`
 	GroupID         string               `json:"group_id,omitempty"`
 	GroupPublicKey  []byte               `json:"group_public_key,omitempty"`
 	GroupPrivateKey []byte               `json:"group_private_key,omitempty"`
 	Devices         []model.Device       `json:"devices,omitempty"`
 	MemberEvents    []model.MemberEvent  `json:"member_events,omitempty"`
 	ChannelEvents   []model.ChannelEvent `json:"channel_events,omitempty"`
+}
+
+// PairInviteCommit delivers the established scanner's group credentials and signed
+// events to the solo listener during reverse-invite pairing.
+type PairInviteCommit struct {
+	GroupID         string               `json:"group_id"`
+	GroupPublicKey  []byte               `json:"group_public_key"`
+	GroupPrivateKey []byte               `json:"group_private_key"`
+	Devices         []model.Device       `json:"devices,omitempty"`
+	MemberEvents    []model.MemberEvent  `json:"member_events,omitempty"`
+	ChannelEvents   []model.ChannelEvent `json:"channel_events,omitempty"`
+}
+
+// PairAck confirms whether the solo listener adopted the reverse-invited group.
+type PairAck struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
 }
 
 // WriteFrame encodes v as a 4-byte big-endian length-prefixed JSON frame.

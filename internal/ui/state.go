@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -1250,12 +1251,31 @@ func (s *State) CancelPairing() error {
 
 // JoinWithPairingCode joins an existing group using a pairing code.
 func (s *State) JoinWithPairingCode(ctx context.Context, code string) error {
+	return s.JoinWithPairingCodeWithOptions(ctx, code, model.JoinPairingOptions{})
+}
+
+// JoinWithPairingCodeWithOptions pairs with another device using smart group-state negotiation.
+func (s *State) JoinWithPairingCodeWithOptions(ctx context.Context, code string, opts model.JoinPairingOptions) error {
 	t := tr(s.Locale())
 	trimmed := strings.TrimSpace(code)
 	if trimmed == "" {
 		return fmt.Errorf("%s", t.ErrEmptyPairCode)
 	}
-	if err := s.api.JoinWithPairingCode(ctx, trimmed); err != nil {
+	if err := s.api.JoinWithPairingCodeWithOptions(ctx, trimmed, opts); err != nil {
+		var conflictErr *model.PairingGroupConflictError
+		if errors.As(err, &conflictErr) {
+			return err
+		}
+		var legacyErr *model.PairingLegacyPeerError
+		if errors.As(err, &legacyErr) {
+			name := strings.TrimSpace(legacyErr.HostName)
+			if name == "" {
+				name = "TailChat"
+			}
+			msg := fmt.Sprintf(t.PairLegacyPeerF, name)
+			s.SetToast(msg, true)
+			return errors.New(msg)
+		}
 		s.SetToast(t.ToastJoinFailPref+err.Error(), true)
 		return err
 	}

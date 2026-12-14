@@ -37,10 +37,14 @@ type Store interface {
 
 	// Channels & Channel Events
 	UpsertChannel(ch Channel) error
+	DeleteChannel(channelID string) error
 	GetChannel(channelID string) (*Channel, error)
 	ListChannels(includeDeleted bool) ([]Channel, error)
 	SaveChannelEvent(ev ChannelEvent) (inserted bool, err error)
 	ListChannelEvents() ([]ChannelEvent, error)
+	// ResetForeignGroupState removes devices, channels, events, and messages belonging
+	// to a previous group when switching this device into keepGroupID.
+	ResetForeignGroupState(keepGroupID, selfDeviceID string) error
 
 	// Messages & Search (empty channelID normalizes to DefaultChannelID)
 	NextAuthorSeq(authorDeviceID string) (uint64, error)
@@ -170,6 +174,7 @@ type AppAPI interface {
 	CreateChannelPairingCode(ctx context.Context, channelID string, ttlSeconds int) (string, PairingToken, error)
 	CancelPairing() error
 	JoinWithPairingCode(ctx context.Context, code string) error
+	JoinWithPairingCodeWithOptions(ctx context.Context, code string, opts JoinPairingOptions) error
 	RevokeDevice(ctx context.Context, deviceID string) error
 
 	// Events

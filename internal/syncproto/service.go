@@ -1,6 +1,7 @@
 package syncproto
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -569,6 +570,32 @@ func (s *Service) GetChannel(channelID string) (*model.Channel, error) {
 	return &cp, nil
 }
 
+// nextChannelEventCreatedAtLocked returns a monotonic UnixMilli timestamp strictly
+// greater than any existing event for channelID in the current group, preventing
+// clock skew on another peer from causing new local channel mutations to sort behind
+// older events and be silently ignored or overwritten. Caller must hold s.memberMu.
+func (s *Service) nextChannelEventCreatedAtLocked(groupID, channelID string) int64 {
+	now := time.Now().UnixMilli()
+	chID := model.NormalizeChannelID(channelID)
+	events, err := s.store.ListChannelEvents()
+	if err != nil {
+		return now
+	}
+	maxTS := int64(0)
+	for _, ev := range events {
+		if ev.GroupID != groupID {
+			continue
+		}
+		if model.NormalizeChannelID(ev.ChannelID) == chID && ev.CreatedAt > maxTS {
+			maxTS = ev.CreatedAt
+		}
+	}
+	if maxTS >= now {
+		return maxTS + 1
+	}
+	return now
+}
+
 // CreateChannel creates, signs, persists, and gossips a new custom channel.
 func (s *Service) CreateChannel(ctx context.Context, name string, memberDeviceIDs []string) (*model.Channel, error) {
 	if err := s.requireStarted(); err != nil {
@@ -617,7 +644,7 @@ func (s *Service) CreateChannel(ctx context.Context, name string, memberDeviceID
 		Name:           trimmed,
 		Members:        members,
 		IssuerDeviceID: id.DeviceID,
-		CreatedAt:      time.Now().UnixMilli(),
+		CreatedAt:      s.nextChannelEventCreatedAtLocked(id.GroupID, chID),
 	}
 	if err := model.SignChannelEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
 		s.memberMu.Unlock()
@@ -665,7 +692,7 @@ func (s *Service) RenameChannel(ctx context.Context, channelID, newName string) 
 		Kind:           model.ChannelEventRename,
 		Name:           trimmed,
 		IssuerDeviceID: id.DeviceID,
-		CreatedAt:      time.Now().UnixMilli(),
+		CreatedAt:      s.nextChannelEventCreatedAtLocked(id.GroupID, chID),
 	}
 	if err := model.SignChannelEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
 		s.memberMu.Unlock()
@@ -710,7 +737,7 @@ func (s *Service) DeleteChannel(ctx context.Context, channelID string) error {
 		ChannelID:      chID,
 		Kind:           model.ChannelEventDelete,
 		IssuerDeviceID: id.DeviceID,
-		CreatedAt:      time.Now().UnixMilli(),
+		CreatedAt:      s.nextChannelEventCreatedAtLocked(id.GroupID, chID),
 	}
 	if err := model.SignChannelEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
 		s.memberMu.Unlock()
@@ -771,19 +798,26 @@ func (s *Service) AddChannelMember(ctx context.Context, channelID, deviceID stri
 		Kind:           model.ChannelEventMemberAdd,
 		TargetDeviceID: deviceID,
 		IssuerDeviceID: id.DeviceID,
-		CreatedAt:      time.Now().UnixMilli(),
+		CreatedAt:      s.nextChannelEventCreatedAtLocked(id.GroupID, chID),
 	}
 	if err := model.SignChannelEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
 		s.memberMu.Unlock()
 		return fmt.Errorf("sign channel member add event: %w", err)
 	}
 	applied, removedOrDeleted, newlyJoined, peersGained, err := s.applyChannelEventLocked(ev)
+	var updatedCh *model.Channel
+	if err == nil {
+		updatedCh, _ = s.store.GetChannel(chID)
+	}
 	s.memberMu.Unlock()
 	if err != nil {
 		return err
 	}
 	if applied {
 		s.postChannelMutationEffects(ctx, []model.ChannelEvent{ev}, "", removedOrDeleted, newlyJoined, peersGained)
+	}
+	if updatedCh == nil || !updatedCh.HasMember(deviceID) {
+		return fmt.Errorf("channel %s is not active in current group", chID)
 	}
 	return nil
 }
@@ -833,19 +867,26 @@ func (s *Service) RemoveChannelMember(ctx context.Context, channelID, deviceID s
 		Kind:           model.ChannelEventMemberRemove,
 		TargetDeviceID: deviceID,
 		IssuerDeviceID: id.DeviceID,
-		CreatedAt:      time.Now().UnixMilli(),
+		CreatedAt:      s.nextChannelEventCreatedAtLocked(id.GroupID, chID),
 	}
 	if err := model.SignChannelEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
 		s.memberMu.Unlock()
 		return fmt.Errorf("sign channel member remove event: %w", err)
 	}
 	applied, removedOrDeleted, newlyJoined, peersGained, err := s.applyChannelEventLocked(ev)
+	var updatedCh *model.Channel
+	if err == nil {
+		updatedCh, _ = s.store.GetChannel(chID)
+	}
 	s.memberMu.Unlock()
 	if err != nil {
 		return err
 	}
 	if applied {
 		s.postChannelMutationEffects(ctx, []model.ChannelEvent{ev}, "", removedOrDeleted, newlyJoined, peersGained)
+	}
+	if updatedCh != nil && updatedCh.HasMember(deviceID) {
+		return fmt.Errorf("failed to remove device %s from channel %s", deviceID, chID)
 	}
 	return nil
 }
@@ -1490,16 +1531,20 @@ func (s *Service) CreateChannelPairingCode(ctx context.Context, channelID string
 
 	id := s.Identity()
 	cfg := s.Config()
+	groupSize, hasCustom := s.localGroupSummary()
 	tok := model.PairingToken{
-		Version:     1,
-		GroupID:     id.GroupID,
-		HostDevID:   id.DeviceID,
-		HostName:    cfg.DeviceName,
-		TailcatAddr: addr,
-		PairingPort: port,
-		Secret:      secret,
-		DERP:        cfg.DERP,
-		ExpiresAt:   expiresAt,
+		Version:           1,
+		GroupID:           id.GroupID,
+		HostDevID:         id.DeviceID,
+		HostName:          cfg.DeviceName,
+		TailcatAddr:       addr,
+		PairingPort:       port,
+		Secret:            secret,
+		DERP:              cfg.DERP,
+		ExpiresAt:         expiresAt,
+		GroupSize:         groupSize,
+		HasCustomChannels: hasCustom,
+		SupportReverse:    true,
 	}
 	if chID != model.DefaultChannelID {
 		tok.ChannelID = chID
@@ -1520,8 +1565,19 @@ func (s *Service) CancelPairing() error {
 	return s.tr.StopPairing()
 }
 
-// JoinWithPairingCode connects to a pairing host, adopts the group keys, replays member events, and syncs.
+// JoinWithPairingCode connects to a pairing host, negotiates group direction, and syncs.
 func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
+	return s.JoinWithPairingCodeWithOptions(ctx, code, model.JoinPairingOptions{})
+}
+
+// JoinWithPairingCodeWithOptions pairs using smart group-state negotiation:
+//   - Solo + Solo or Solo + Established: forward join (scanner adopts listener's group).
+//   - Established + Solo (v2 listener): reverse invite (solo listener adopts scanner's group).
+//   - Same group: idempotent; adds peer to TargetChannelID if requested.
+//   - Established + Legacy peer: blocks silent hijack with *model.PairingLegacyPeerError.
+//   - Established + Different Established: blocks with *model.PairingGroupConflictError
+//     unless opts.ForceSwitch is true, in which case old group state is purged before switching.
+func (s *Service) JoinWithPairingCodeWithOptions(ctx context.Context, code string, opts model.JoinPairingOptions) error {
 	if err := s.requireStarted(); err != nil {
 		return err
 	}
@@ -1532,6 +1588,45 @@ func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
 	}
 	if tok.IsExpired(time.Now()) {
 		return errors.New("pairing code has expired")
+	}
+
+	id := s.Identity()
+	if tok.HostDevID == id.DeviceID {
+		return errors.New("cannot pair a device with itself")
+	}
+
+	localSize, localHasCustom := s.localGroupSummary()
+	localSolo := isSoloGroup(localSize, localHasCustom)
+	sameGroup := tok.GroupID != "" && tok.GroupID == id.GroupID
+	remoteSolo := tok.SupportReverse && isSoloGroup(tok.GroupSize, tok.HasCustomChannels)
+
+	// Decide pairing mode before dialing so conflicts/legacy blocks never consume
+	// the remote one-time pairing secret.
+	mode := PairModeJoin
+	switch {
+	case sameGroup:
+		mode = PairModeSameGroup
+	case localSolo:
+		mode = PairModeJoin
+	case !tok.SupportReverse:
+		if !opts.ForceSwitch {
+			return &model.PairingLegacyPeerError{HostName: tok.HostName}
+		}
+		mode = PairModeJoin
+	case remoteSolo:
+		mode = PairModeInvite
+	default:
+		if !opts.ForceSwitch {
+			return &model.PairingGroupConflictError{
+				Code:                    code,
+				LocalDeviceCount:        localSize,
+				LocalHasCustomChannels:  localHasCustom,
+				RemoteHostName:          tok.HostName,
+				RemoteDeviceCount:       tok.GroupSize,
+				RemoteHasCustomChannels: tok.HasCustomChannels,
+			}
+		}
+		mode = PairModeJoin
 	}
 
 	conn, err := s.tr.DialPairing(ctx, tok.TailcatAddr, tok.PairingPort, tok.DERP)
@@ -1546,11 +1641,11 @@ func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
 		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 	}
 
-	id := s.Identity()
 	cfg := s.Config()
 	route := s.currentRoute()
 
 	req := PairRequest{
+		Mode:          mode,
 		Secret:        tok.Secret,
 		DeviceID:      id.DeviceID,
 		DeviceName:    cfg.DeviceName,
@@ -1567,20 +1662,143 @@ func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
 		return fmt.Errorf("read pair response: %w", err)
 	}
 	if !resp.OK {
+		if resp.Conflict != nil && !opts.ForceSwitch {
+			remoteName := resp.Conflict.HostName
+			if remoteName == "" {
+				remoteName = tok.HostName
+			}
+			return &model.PairingGroupConflictError{
+				Code:                    code,
+				LocalDeviceCount:        localSize,
+				LocalHasCustomChannels:  localHasCustom,
+				RemoteHostName:          remoteName,
+				RemoteDeviceCount:       resp.Conflict.GroupSize,
+				RemoteHasCustomChannels: resp.Conflict.HasCustomChannels,
+			}
+		}
 		if resp.Error == "" {
 			resp.Error = "pairing rejected by host"
 		}
 		return errors.New(resp.Error)
 	}
-	if resp.GroupID == "" || !model.VerifyEd25519KeyLength(resp.GroupPublicKey) || len(resp.GroupPrivateKey) != ed25519.PrivateKeySize {
+
+	// Same-group idempotent pairing: keep group untouched, optionally add to custom channel.
+	if mode == PairModeSameGroup {
+		targetCh := model.NormalizeChannelID(opts.TargetChannelID)
+		if targetCh != "" && targetCh != model.DefaultChannelID {
+			if err := s.AddChannelMember(ctx, targetCh, tok.HostDevID); err != nil {
+				return err
+			}
+		}
+		if tok.ChannelID != "" {
+			tokCh := model.NormalizeChannelID(tok.ChannelID)
+			if tokCh != "" && tokCh != model.DefaultChannelID {
+				_ = s.AddChannelMember(ctx, tokCh, id.DeviceID)
+			}
+		}
+		return nil
+	}
+
+	// Reverse-invite pairing: admit the solo listener into this device's established group.
+	if mode == PairModeInvite {
+		target := resp.InviteTarget
+		if target == nil || target.DeviceID == "" || !model.VerifyEd25519KeyLength(target.SignPublicKey) {
+			return errors.New("invalid invite target identity in pair response")
+		}
+		if target.Route.DeviceID != target.DeviceID ||
+			!bytes.Equal(target.Route.SignPublicKey, target.SignPublicKey) ||
+			!model.VerifyRouteRecord(target.Route) {
+			return errors.New("invalid invite target route signature in pair response")
+		}
+
+		ownID, devices, groupEvents, groupChEvents, err := s.admitPeerToOwnGroup(
+			ctx,
+			target.DeviceID,
+			target.DeviceName,
+			target.Platform,
+			target.SignPublicKey,
+			target.Route,
+			opts.TargetChannelID,
+		)
+		if err != nil {
+			return err
+		}
+
+		commit := PairInviteCommit{
+			GroupID:         ownID.GroupID,
+			GroupPublicKey:  cloneBytes(ownID.GroupPublicKey),
+			GroupPrivateKey: cloneBytes(ownID.GroupPrivateKey),
+			Devices:         devices,
+			MemberEvents:    groupEvents,
+			ChannelEvents:   groupChEvents,
+		}
+		if err := WriteFrame(conn, commit); err != nil {
+			return fmt.Errorf("write pair invite commit: %w", err)
+		}
+
+		var ack PairAck
+		if err := ReadFrame(conn, &ack); err != nil {
+			return fmt.Errorf("read pair invite ack: %w", err)
+		}
+		if !ack.OK {
+			if ack.Error == "" {
+				ack.Error = "remote device rejected group invite"
+			}
+			return errors.New(ack.Error)
+		}
+		s.refreshTransportPeers()
+		s.emit(model.AppEvent{Type: model.EventDevicesUpdated})
+		s.emit(model.AppEvent{Type: model.EventChannelsUpdated})
+		return nil
+	}
+
+	// Forward join: adopt the listener's group credentials and events.
+	return s.adoptGroupCredentialsAndEvents(
+		tok.HostDevID,
+		resp.GroupID,
+		resp.GroupPublicKey,
+		resp.GroupPrivateKey,
+		resp.MemberEvents,
+		resp.ChannelEvents,
+	)
+}
+
+// adoptGroupCredentialsAndEvents switches this device to the supplied group credentials
+// and replays its verified member and channel events, purging any foreign group state
+// when switching from a different GroupID.
+func (s *Service) adoptGroupCredentialsAndEvents(
+	remotePeerID string,
+	groupID string,
+	groupPub []byte,
+	groupPriv []byte,
+	memberEvents []model.MemberEvent,
+	channelEvents []model.ChannelEvent,
+) error {
+	if groupID == "" || !model.VerifyEd25519KeyLength(groupPub) || len(groupPriv) != ed25519.PrivateKeySize {
 		return errors.New("invalid group credentials in pair response")
 	}
 
-	// Adopt the host's group credentials.
+	route := s.currentRoute()
+
 	s.mu.Lock()
-	s.identity.GroupID = resp.GroupID
-	s.identity.GroupPublicKey = cloneBytes(resp.GroupPublicKey)
-	s.identity.GroupPrivateKey = cloneBytes(resp.GroupPrivateKey)
+	prevGroupID := s.identity.GroupID
+	selfDeviceID := s.identity.DeviceID
+	s.mu.Unlock()
+
+	if prevGroupID != "" && prevGroupID != groupID {
+		s.memberMu.Lock()
+		err := s.store.ResetForeignGroupState(groupID, selfDeviceID)
+		s.memberMu.Unlock()
+		if err != nil {
+			return fmt.Errorf("reset previous group state: %w", err)
+		}
+	}
+
+	// Adopt the target group's credentials.
+	s.mu.Lock()
+	s.identity.GroupID = groupID
+	s.identity.GroupPublicKey = cloneBytes(groupPub)
+	s.identity.GroupPrivateKey = cloneBytes(groupPriv)
 	updatedID := s.identity
 	s.mu.Unlock()
 
@@ -1593,8 +1811,8 @@ func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
 		gs.SetGroupSecret(updatedID.GroupPrivateKey)
 	}
 
-	// Sort and replay all verified member events from the host.
-	events := append([]model.MemberEvent(nil), resp.MemberEvents...)
+	// Sort and replay all verified member events from the peer.
+	events := append([]model.MemberEvent(nil), memberEvents...)
 	sort.Slice(events, func(i, j int) bool {
 		if events[i].CreatedAt != events[j].CreatedAt {
 			return events[i].CreatedAt < events[j].CreatedAt
@@ -1603,16 +1821,16 @@ func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
 	})
 
 	for _, ev := range events {
-		if ev.GroupID != resp.GroupID {
+		if ev.GroupID != groupID {
 			continue
 		}
-		if _, err := s.applyMemberEvent(ev, tok.HostDevID); err != nil {
+		if _, err := s.applyMemberEvent(ev, remotePeerID); err != nil {
 			return fmt.Errorf("apply member event %s: %w", ev.EventID, err)
 		}
 	}
 
-	// Sort and replay all verified channel events from the host right after member events.
-	chEvents := append([]model.ChannelEvent(nil), resp.ChannelEvents...)
+	// Sort and replay all verified channel events right after member events.
+	chEvents := append([]model.ChannelEvent(nil), channelEvents...)
 	sort.Slice(chEvents, func(i, j int) bool {
 		if chEvents[i].CreatedAt != chEvents[j].CreatedAt {
 			return chEvents[i].CreatedAt < chEvents[j].CreatedAt
@@ -1624,7 +1842,7 @@ func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
 	var chChanged bool
 	var removedOrDeleted []string
 	for _, ev := range chEvents {
-		if ev.GroupID != resp.GroupID {
+		if ev.GroupID != groupID {
 			continue
 		}
 		applied, rem, _, _, err := s.applyChannelEventLocked(ev)
@@ -1637,12 +1855,12 @@ func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
 			removedOrDeleted = append(removedOrDeleted, rem...)
 		}
 	}
-	if len(chEvents) == 0 {
-		rem, _, _, changed, err := s.recomputeChannelsLocked()
-		if err == nil && changed {
+	// Always recompute channels so default membership and any purged foreign rows settle cleanly.
+	if rem, _, _, changed, err := s.recomputeChannelsLocked(); err == nil {
+		if changed {
 			chChanged = true
-			removedOrDeleted = append(removedOrDeleted, rem...)
 		}
+		removedOrDeleted = append(removedOrDeleted, rem...)
 	}
 	// Ensure self device row is marked IsSelf and carries our latest route.
 	if dev, err := s.store.GetDevice(updatedID.DeviceID); err == nil && dev != nil {
@@ -1664,7 +1882,7 @@ func (s *Service) JoinWithPairingCode(ctx context.Context, code string) error {
 		log.Printf("syncproto: direct transport post-pair warning: %v", err)
 	}
 	s.emit(model.AppEvent{Type: model.EventDevicesUpdated})
-	if chChanged {
+	if chChanged || prevGroupID != groupID {
 		s.emit(model.AppEvent{Type: model.EventChannelsUpdated})
 	}
 

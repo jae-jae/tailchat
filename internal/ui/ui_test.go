@@ -39,6 +39,8 @@ type mockAppAPI struct {
 	nextPairSeq int
 
 	joinedCodes      []string
+	joinedOpts       []model.JoinPairingOptions
+	joinErrFn        func(code string, opts model.JoinPairingOptions) error
 	revokedIDs       []string
 	updatedDERPs     []model.DERPConfig
 	downloadedHash   []string
@@ -698,10 +700,19 @@ func (m *mockAppAPI) CancelPairing() error {
 	return nil
 }
 
-func (m *mockAppAPI) JoinWithPairingCode(_ context.Context, code string) error {
+func (m *mockAppAPI) JoinWithPairingCode(ctx context.Context, code string) error {
+	return m.JoinWithPairingCodeWithOptions(ctx, code, model.JoinPairingOptions{})
+}
+
+func (m *mockAppAPI) JoinWithPairingCodeWithOptions(_ context.Context, code string, opts model.JoinPairingOptions) error {
 	m.mu.Lock()
 	m.joinedCodes = append(m.joinedCodes, code)
+	m.joinedOpts = append(m.joinedOpts, opts)
+	fn := m.joinErrFn
 	m.mu.Unlock()
+	if fn != nil {
+		return fn(code, opts)
+	}
 	return nil
 }
 
@@ -1048,7 +1059,7 @@ func TestDedicatedQRPairingFlow(t *testing.T) {
 		t.Fatalf("click 输入配对码加入 tab: %v", err)
 	}
 	tt.Frame()
-	if app.pairTab != 1 || !tt.HasText("加入已有设备群") || !tt.HasText("从剪贴板粘贴") {
+	if app.pairTab != 1 || !tt.HasText("通过配对码连接") || !tt.HasText("从剪贴板粘贴") {
 		t.Fatalf("expected Join tab rendered; tab=%d texts=%v", app.pairTab, tt.Texts())
 	}
 
@@ -2822,7 +2833,7 @@ func TestDarkModeFullViewRenderAndTabStability(t *testing.T) {
 	}
 	app.pairTab = 1
 	tt.Frame()
-	if !tt.HasText("Join Existing Group") {
+	if !tt.HasText("Pair by Code") {
 		t.Fatalf("expected Pairing modal Join tab in dark mode; texts: %v", tt.Texts())
 	}
 	app.pairOpen = false

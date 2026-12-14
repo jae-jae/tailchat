@@ -543,6 +543,58 @@ func (s *SQLiteStore) GetChannel(channelID string) (*model.Channel, error) {
 	return &ch, nil
 }
 
+// DeleteChannel removes a non-default channel row (used to purge orphaned foreign-group rows).
+func (s *SQLiteStore) DeleteChannel(channelID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	channelID = model.NormalizeChannelID(channelID)
+	if channelID == model.DefaultChannelID {
+		return nil
+	}
+	_, err := s.db.Exec(`DELETE FROM channels WHERE channel_id = ?`, channelID)
+	return err
+}
+
+// ResetForeignGroupState removes devices, channels, events, and foreign messages from
+// a previous group inside a single transaction when switching into keepGroupID.
+func (s *SQLiteStore) ResetForeignGroupState(keepGroupID, selfDeviceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`DELETE FROM devices WHERE device_id != ?`, selfDeviceID); err != nil {
+		return fmt.Errorf("reset foreign devices: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM channels WHERE channel_id != ?`, model.DefaultChannelID); err != nil {
+		return fmt.Errorf("reset foreign channels: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM member_events WHERE group_id != ?`, keepGroupID); err != nil {
+		return fmt.Errorf("reset foreign member events: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM channel_events WHERE group_id != ?`, keepGroupID); err != nil {
+		return fmt.Errorf("reset foreign channel events: %w", err)
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM messages_fts WHERE msg_id IN (SELECT msg_id FROM messages WHERE channel_id != ? OR author_device_id != ?)`,
+		model.DefaultChannelID, selfDeviceID,
+	); err != nil {
+		return fmt.Errorf("reset foreign fts messages: %w", err)
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM messages WHERE channel_id != ? OR author_device_id != ?`,
+		model.DefaultChannelID, selfDeviceID,
+	); err != nil {
+		return fmt.Errorf("reset foreign messages: %w", err)
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteStore) ListChannels(includeDeleted bool) ([]model.Channel, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

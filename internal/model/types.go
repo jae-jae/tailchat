@@ -293,16 +293,63 @@ func (t TransferTask) Progress() float64 {
 
 // PairingToken is a short-lived code encoded as base64url JSON for QR/copy-paste pairing.
 type PairingToken struct {
-	Version     int        `json:"v"`
-	GroupID     string     `json:"group_id"`
-	ChannelID   string     `json:"channel_id,omitempty"` // Optional target channel to auto-join alongside default
-	HostDevID   string     `json:"host_device_id"`
-	HostName    string     `json:"host_name"`
-	TailcatAddr string     `json:"tailcat_addr"`
-	PairingPort uint16     `json:"pairing_port"`
-	Secret      string     `json:"secret"` // One-time random token
-	DERP        DERPConfig `json:"derp"`
-	ExpiresAt   int64      `json:"expires_at"` // UnixMilli
+	Version           int        `json:"v"`
+	GroupID           string     `json:"group_id"`
+	ChannelID         string     `json:"channel_id,omitempty"` // Optional target channel to auto-join alongside default
+	HostDevID         string     `json:"host_device_id"`
+	HostName          string     `json:"host_name"`
+	TailcatAddr       string     `json:"tailcat_addr"`
+	PairingPort       uint16     `json:"pairing_port"`
+	Secret            string     `json:"secret"` // One-time random token
+	DERP              DERPConfig `json:"derp"`
+	ExpiresAt         int64      `json:"expires_at"` // UnixMilli
+	GroupSize         int        `json:"group_size,omitempty"`
+	HasCustomChannels bool       `json:"has_custom_channels,omitempty"`
+	SupportReverse    bool       `json:"support_reverse,omitempty"`
+}
+
+// JoinPairingOptions customizes smart pairing behavior when scanning or pasting a pairing code.
+type JoinPairingOptions struct {
+	// TargetChannelID is an optional custom channel on the local device that the paired
+	// peer should also be added to when reverse-inviting or re-scanning a same-group peer.
+	TargetChannelID string
+	// ForceSwitch explicitly authorizes leaving the local multi-device group and
+	// switching to the remote device's group (clearing old-group devices and channels).
+	ForceSwitch bool
+}
+
+// PairingGroupConflictError is returned when two devices belong to different established
+// groups (each having >1 active devices or custom channels) and ForceSwitch was not set.
+type PairingGroupConflictError struct {
+	Code                    string
+	LocalDeviceCount        int
+	LocalHasCustomChannels  bool
+	RemoteHostName          string
+	RemoteDeviceCount       int
+	RemoteHasCustomChannels bool
+}
+
+func (e *PairingGroupConflictError) Error() string {
+	remote := strings.TrimSpace(e.RemoteHostName)
+	if remote == "" {
+		remote = "remote device"
+	}
+	return fmt.Sprintf("pairing conflict: this device belongs to a group (%d devices), while %s belongs to another group (%d devices)",
+		e.LocalDeviceCount, remote, e.RemoteDeviceCount)
+}
+
+// PairingLegacyPeerError is returned when a device in an established group scans a
+// pairing code from an older TailChat version that does not support reverse-invite.
+type PairingLegacyPeerError struct {
+	HostName string
+}
+
+func (e *PairingLegacyPeerError) Error() string {
+	remote := strings.TrimSpace(e.HostName)
+	if remote == "" {
+		remote = "remote device"
+	}
+	return fmt.Sprintf("%s is running an older TailChat version that cannot be invited into your current group; update it or enter this device's pairing code there", remote)
 }
 
 // Encode serializes PairingToken to a compact "tailchat-pair://" string.

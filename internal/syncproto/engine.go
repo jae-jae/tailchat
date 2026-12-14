@@ -502,6 +502,158 @@ func (s *Service) syncWithPeer(ctx context.Context, peerDeviceID string) {
 	s.writeMessageBatches(pushStream, missingMsgs)
 }
 
+// localGroupSummary reports this node's active device count (>= 1) and whether any
+// non-deleted custom channels exist. A device is considered "solo" iff
+// deviceCount <= 1 && !hasCustomChannels.
+func (s *Service) localGroupSummary() (deviceCount int, hasCustomChannels bool) {
+	devs, err := s.store.ListDevices(false)
+	if err == nil {
+		for _, d := range devs {
+			if !d.Revoked && d.DeviceID != "" {
+				deviceCount++
+			}
+		}
+	}
+	if deviceCount < 1 {
+		deviceCount = 1
+	}
+	chs, err := s.store.ListChannels(false)
+	if err == nil {
+		for _, ch := range chs {
+			if !ch.Deleted && !ch.IsDefault && model.NormalizeChannelID(ch.ChannelID) != model.DefaultChannelID {
+				hasCustomChannels = true
+				break
+			}
+		}
+	}
+	return deviceCount, hasCustomChannels
+}
+
+func isSoloGroup(deviceCount int, hasCustomChannels bool) bool {
+	return deviceCount <= 1 && !hasCustomChannels
+}
+
+// admitPeerToOwnGroup signs and persists a remote peer into this node's current group
+// (and optional targetChannelID alongside default), gossips to other online peers, and
+// returns the full group credentials & event snapshot for the admitted peer.
+func (s *Service) admitPeerToOwnGroup(
+	ctx context.Context,
+	peerDeviceID, peerDeviceName, peerPlatform string,
+	peerSignPub []byte,
+	peerRoute model.RouteRecord,
+	targetChannelID string,
+) (
+	id model.LocalIdentity,
+	devices []model.Device,
+	groupEvents []model.MemberEvent,
+	groupChEvents []model.ChannelEvent,
+	err error,
+) {
+	id = s.Identity()
+	epoch := peerRoute.RouteEpoch
+	if epoch == 0 {
+		epoch = 1
+	}
+	now := time.Now().UnixMilli()
+	routeCopy := peerRoute
+	ev := model.MemberEvent{
+		EventID:        model.NewULID(),
+		GroupID:        id.GroupID,
+		Kind:           model.MemberEventAdd,
+		TargetDeviceID: peerDeviceID,
+		DeviceName:     peerDeviceName,
+		Platform:       peerPlatform,
+		SignPublicKey:  cloneBytes(peerSignPub),
+		Route:          &routeCopy,
+		Epoch:          epoch,
+		IssuerDeviceID: id.DeviceID,
+		CreatedAt:      now,
+	}
+	if err = model.SignMemberEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
+		return id, nil, nil, nil, fmt.Errorf("failed to sign membership event: %w", err)
+	}
+	if _, err = s.applyMemberEvent(ev, ""); err != nil {
+		return id, nil, nil, nil, fmt.Errorf("failed to persist new member: %w", err)
+	}
+
+	var newChannelEvents []model.ChannelEvent
+	s.memberMu.Lock()
+	defaultTS := s.nextChannelEventCreatedAtLocked(id.GroupID, model.DefaultChannelID)
+	s.memberMu.Unlock()
+	defaultAddEv := model.ChannelEvent{
+		EventID:        model.NewULID(),
+		GroupID:        id.GroupID,
+		ChannelID:      model.DefaultChannelID,
+		Kind:           model.ChannelEventMemberAdd,
+		TargetDeviceID: peerDeviceID,
+		IssuerDeviceID: id.DeviceID,
+		CreatedAt:      defaultTS,
+	}
+	if err = model.SignChannelEvent(&defaultAddEv, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
+		return id, nil, nil, nil, fmt.Errorf("failed to sign default channel membership event: %w", err)
+	}
+	if _, err = s.applyChannelEvent(ctx, defaultAddEv, ""); err != nil {
+		return id, nil, nil, nil, fmt.Errorf("failed to persist default channel membership: %w", err)
+	}
+	newChannelEvents = append(newChannelEvents, defaultAddEv)
+
+	targetCh := model.NormalizeChannelID(targetChannelID)
+	if targetCh != "" && targetCh != model.DefaultChannelID {
+		if ch, chErr := s.store.GetChannel(targetCh); chErr == nil && ch != nil && !ch.Deleted {
+			s.memberMu.Lock()
+			targetTS := s.nextChannelEventCreatedAtLocked(id.GroupID, targetCh)
+			s.memberMu.Unlock()
+			targetAddEv := model.ChannelEvent{
+				EventID:        model.NewULID(),
+				GroupID:        id.GroupID,
+				ChannelID:      targetCh,
+				Kind:           model.ChannelEventMemberAdd,
+				TargetDeviceID: peerDeviceID,
+				IssuerDeviceID: id.DeviceID,
+				CreatedAt:      targetTS,
+			}
+			if err = model.SignChannelEvent(&targetAddEv, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
+				return id, nil, nil, nil, fmt.Errorf("failed to sign target channel membership event: %w", err)
+			}
+			if _, err = s.applyChannelEvent(ctx, targetAddEv, ""); err != nil {
+				return id, nil, nil, nil, fmt.Errorf("failed to persist target channel membership: %w", err)
+			}
+			newChannelEvents = append(newChannelEvents, targetAddEv)
+		}
+	}
+
+	devices, err = s.store.ListDevices(true)
+	if err != nil {
+		return id, nil, nil, nil, fmt.Errorf("failed to load devices: %w", err)
+	}
+	allEvents, err := s.store.ListMemberEvents()
+	if err != nil {
+		return id, nil, nil, nil, fmt.Errorf("failed to load member events: %w", err)
+	}
+	groupEvents = make([]model.MemberEvent, 0, len(allEvents))
+	for _, e := range allEvents {
+		if e.GroupID == id.GroupID {
+			groupEvents = append(groupEvents, e)
+		}
+	}
+	allChEvents, err := s.store.ListChannelEvents()
+	if err != nil {
+		return id, nil, nil, nil, fmt.Errorf("failed to load channel events: %w", err)
+	}
+	groupChEvents = make([]model.ChannelEvent, 0, len(allChEvents))
+	for _, e := range allChEvents {
+		if e.GroupID == id.GroupID {
+			groupChEvents = append(groupChEvents, e)
+		}
+	}
+
+	s.goBackground(func(bgCtx context.Context) {
+		s.gossipMemberEvents(bgCtx, []model.MemberEvent{ev}, peerDeviceID)
+		s.gossipChannelEvents(bgCtx, newChannelEvents, peerDeviceID)
+	})
+	return id, devices, groupEvents, groupChEvents, nil
+}
+
 func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 
@@ -541,7 +693,84 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	// Consume the one-time pairing secret now that request is verified.
+	// Same-group idempotent handshake: close pairing listener cleanly without re-adding.
+	if req.Mode == PairModeSameGroup {
+		s.pairMu.Lock()
+		if s.pair != nil && subtle.ConstantTimeCompare([]byte(req.Secret), []byte(s.pair.secret)) == 1 {
+			s.pair = nil
+		}
+		s.pairMu.Unlock()
+		_ = WriteFrame(conn, PairResponse{OK: true, Mode: PairModeSameGroup, GroupID: s.Identity().GroupID})
+		_ = s.tr.StopPairing()
+		return
+	}
+
+	// Reverse-invite handshake: an established scanner wants to pull this solo device
+	// into the scanner's group instead of hijacking the scanner out of its group.
+	if req.Mode == PairModeInvite {
+		localCount, localHasCustom := s.localGroupSummary()
+		if !isSoloGroup(localCount, localHasCustom) {
+			_ = WriteFrame(conn, PairResponse{
+				OK:    false,
+				Mode:  PairModeInvite,
+				Error: "remote device already belongs to an established group",
+				Conflict: &PairConflictInfo{
+					HostName:          s.Config().DeviceName,
+					GroupSize:         localCount,
+					HasCustomChannels: localHasCustom,
+				},
+			})
+			return
+		}
+		selfID := s.Identity()
+		selfCfg := s.Config()
+		selfRoute := s.currentRoute()
+		if err := WriteFrame(conn, PairResponse{
+			OK:   true,
+			Mode: PairModeInvite,
+			InviteTarget: &PairInviteTarget{
+				DeviceID:      selfID.DeviceID,
+				DeviceName:    selfCfg.DeviceName,
+				Platform:      selfID.Platform,
+				SignPublicKey: cloneBytes(selfID.SignPublicKey),
+				Route:         selfRoute,
+			},
+		}); err != nil {
+			return
+		}
+
+		var commit PairInviteCommit
+		if err := ReadFrame(conn, &commit); err != nil {
+			return
+		}
+
+		// Consume the pairing secret only once the commit arrives.
+		s.pairMu.Lock()
+		if s.pair == nil || subtle.ConstantTimeCompare([]byte(req.Secret), []byte(s.pair.secret)) != 1 {
+			s.pairMu.Unlock()
+			_ = WriteFrame(conn, PairAck{OK: false, Error: "pairing code already used"})
+			return
+		}
+		s.pair = nil
+		s.pairMu.Unlock()
+
+		if err := s.adoptGroupCredentialsAndEvents(
+			req.DeviceID,
+			commit.GroupID,
+			commit.GroupPublicKey,
+			commit.GroupPrivateKey,
+			commit.MemberEvents,
+			commit.ChannelEvents,
+		); err != nil {
+			_ = WriteFrame(conn, PairAck{OK: false, Error: err.Error()})
+			return
+		}
+		_ = WriteFrame(conn, PairAck{OK: true})
+		_ = s.tr.StopPairing()
+		return
+	}
+
+	// Standard forward join: consume the one-time pairing secret and admit the joiner.
 	s.pairMu.Lock()
 	if s.pair == nil || subtle.ConstantTimeCompare([]byte(req.Secret), []byte(s.pair.secret)) != 1 {
 		s.pairMu.Unlock()
@@ -552,109 +781,23 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 	s.pair = nil
 	s.pairMu.Unlock()
 
-	id := s.Identity()
-	epoch := req.Route.RouteEpoch
-	if epoch == 0 {
-		epoch = 1
-	}
-	now := time.Now().UnixMilli()
-	routeCopy := req.Route
-	ev := model.MemberEvent{
-		EventID:        model.NewULID(),
-		GroupID:        id.GroupID,
-		Kind:           model.MemberEventAdd,
-		TargetDeviceID: req.DeviceID,
-		DeviceName:     req.DeviceName,
-		Platform:       req.Platform,
-		SignPublicKey:  cloneBytes(req.SignPublicKey),
-		Route:          &routeCopy,
-		Epoch:          epoch,
-		IssuerDeviceID: id.DeviceID,
-		CreatedAt:      now,
-	}
-	if err := model.SignMemberEvent(&ev, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
-		writeErr("failed to sign membership event")
-		return
-	}
-
-	if _, err := s.applyMemberEvent(ev, ""); err != nil {
-		writeErr(fmt.Sprintf("failed to persist new member: %v", err))
-		return
-	}
-
-	var newChannelEvents []model.ChannelEvent
-	defaultAddEv := model.ChannelEvent{
-		EventID:        model.NewULID(),
-		GroupID:        id.GroupID,
-		ChannelID:      model.DefaultChannelID,
-		Kind:           model.ChannelEventMemberAdd,
-		TargetDeviceID: req.DeviceID,
-		IssuerDeviceID: id.DeviceID,
-		CreatedAt:      now,
-	}
-	if err := model.SignChannelEvent(&defaultAddEv, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
-		writeErr("failed to sign default channel membership event")
-		return
-	}
-	if _, err := s.applyChannelEvent(ctx, defaultAddEv, ""); err != nil {
-		writeErr(fmt.Sprintf("failed to persist default channel membership: %v", err))
-		return
-	}
-	newChannelEvents = append(newChannelEvents, defaultAddEv)
-
-	if targetChannelID != "" && targetChannelID != model.DefaultChannelID {
-		if ch, chErr := s.store.GetChannel(targetChannelID); chErr == nil && ch != nil && !ch.Deleted {
-			targetAddEv := model.ChannelEvent{
-				EventID:        model.NewULID(),
-				GroupID:        id.GroupID,
-				ChannelID:      targetChannelID,
-				Kind:           model.ChannelEventMemberAdd,
-				TargetDeviceID: req.DeviceID,
-				IssuerDeviceID: id.DeviceID,
-				CreatedAt:      now,
-			}
-			if err := model.SignChannelEvent(&targetAddEv, ed25519.PrivateKey(id.GroupPrivateKey)); err != nil {
-				writeErr("failed to sign target channel membership event")
-				return
-			}
-			if _, err := s.applyChannelEvent(ctx, targetAddEv, ""); err != nil {
-				writeErr(fmt.Sprintf("failed to persist target channel membership: %v", err))
-				return
-			}
-			newChannelEvents = append(newChannelEvents, targetAddEv)
-		}
-	}
-
-	devices, err := s.store.ListDevices(true)
+	id, devices, groupEvents, groupChEvents, err := s.admitPeerToOwnGroup(
+		ctx,
+		req.DeviceID,
+		req.DeviceName,
+		req.Platform,
+		req.SignPublicKey,
+		req.Route,
+		targetChannelID,
+	)
 	if err != nil {
-		writeErr("failed to load devices")
+		writeErr(err.Error())
 		return
-	}
-	allEvents, err := s.store.ListMemberEvents()
-	if err != nil {
-		writeErr("failed to load member events")
-		return
-	}
-	groupEvents := make([]model.MemberEvent, 0, len(allEvents))
-	for _, e := range allEvents {
-		if e.GroupID == id.GroupID {
-			groupEvents = append(groupEvents, e)
-		}
-	}
-	allChEvents, err := s.store.ListChannelEvents()
-	if err != nil {
-		writeErr("failed to load channel events")
-		return
-	}
-	groupChEvents := make([]model.ChannelEvent, 0, len(allChEvents))
-	for _, e := range allChEvents {
-		if e.GroupID == id.GroupID {
-			groupChEvents = append(groupChEvents, e)
-		}
 	}
 
 	resp := PairResponse{
 		OK:              true,
+		Mode:            PairModeJoin,
 		GroupID:         id.GroupID,
 		GroupPublicKey:  cloneBytes(id.GroupPublicKey),
 		GroupPrivateKey: cloneBytes(id.GroupPrivateKey),
@@ -663,13 +806,7 @@ func (s *Service) handlePairingConn(ctx context.Context, conn net.Conn) {
 		ChannelEvents:   groupChEvents,
 	}
 	_ = WriteFrame(conn, resp)
-
-	// Close the temporary pairing listener and gossip the new member + channel memberships to other online peers.
 	_ = s.tr.StopPairing()
-	s.goBackground(func(bgCtx context.Context) {
-		s.gossipMemberEvents(bgCtx, []model.MemberEvent{ev}, req.DeviceID)
-		s.gossipChannelEvents(bgCtx, newChannelEvents, req.DeviceID)
-	})
 }
 
 func (s *Service) applyMemberEvents(ctx context.Context, events []model.MemberEvent, fromPeerID string) {
@@ -1013,8 +1150,12 @@ func (s *Service) postChannelMutationEffects(ctx context.Context, events []model
 		// Re-gossip newly received events to other online peers.
 		s.gossipChannelEvents(ctx, events, excludePeerID)
 	} else if len(events) > 0 && excludePeerID == "" {
-		// Locally originated event: gossip asynchronously or synchronously via caller context.
-		s.gossipChannelEvents(ctx, events, "")
+		// Locally originated event: gossip in the background so slow/stalled peers never
+		// block local UI responsiveness (local state & EventChannelsUpdated are already emitted).
+		evCopy := append([]model.ChannelEvent(nil), events...)
+		s.goBackground(func(bgCtx context.Context) {
+			s.gossipChannelEvents(bgCtx, evCopy, "")
+		})
 	}
 
 	if len(newlyJoined) > 0 || len(peersGained) > 0 {
@@ -1218,6 +1359,19 @@ func (s *Service) recomputeChannelsLocked() (removedOrDeleted []string, newlyJoi
 				}
 			}
 		}
+	}
+
+	// Purge any orphaned non-default channel rows (e.g. left over from a previous group)
+	// that are no longer backed by any event in the current group.
+	for chID := range oldByID {
+		if chID == model.DefaultChannelID || states[chID] != nil {
+			continue
+		}
+		if err := s.store.DeleteChannel(chID); err != nil {
+			return nil, nil, nil, false, err
+		}
+		removedOrDeleted = append(removedOrDeleted, chID)
+		changed = true
 	}
 
 	for pid := range peersGainedSet {

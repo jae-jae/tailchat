@@ -232,6 +232,48 @@ func (m *memStore) GetChannel(channelID string) (*model.Channel, error) {
 	return &cp, nil
 }
 
+func (m *memStore) DeleteChannel(channelID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	chID := model.NormalizeChannelID(channelID)
+	if chID == model.DefaultChannelID {
+		return nil
+	}
+	delete(m.channels, chID)
+	return nil
+}
+
+func (m *memStore) ResetForeignGroupState(keepGroupID, selfDeviceID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id := range m.devices {
+		if id != selfDeviceID {
+			delete(m.devices, id)
+		}
+	}
+	for id := range m.channels {
+		if id != model.DefaultChannelID {
+			delete(m.channels, id)
+		}
+	}
+	for id, ev := range m.memberEvents {
+		if ev.GroupID != keepGroupID {
+			delete(m.memberEvents, id)
+		}
+	}
+	for id, ev := range m.channelEvents {
+		if ev.GroupID != keepGroupID {
+			delete(m.channelEvents, id)
+		}
+	}
+	for id, msg := range m.messages {
+		if model.NormalizeChannelID(msg.ChannelID) != model.DefaultChannelID || msg.AuthorDeviceID != selfDeviceID {
+			delete(m.messages, id)
+		}
+	}
+	return nil
+}
+
 func (m *memStore) ListChannels(includeDeleted bool) ([]model.Channel, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

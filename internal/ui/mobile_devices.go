@@ -389,8 +389,11 @@ func (a *App) renderMobileChannelAddPill(c *mygoui.Context, ch model.Channel, de
 }
 
 // renderMobileDeviceSheets draws the action sheet a device row opens, and the
-// sheets it leads to: the direct address editor and the unpair confirmation.
+// sheets it leads to: the direct address editor, unpair confirmation, and
+// dual-group pairing conflict confirmation.
 func (a *App) renderMobileDeviceSheets(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) {
+	a.renderMobilePairConflictSheet(c, snap)
+
 	if !a.mobile.deviceSheetOpen && !a.mobile.deviceAddrSheetOpen && !a.mobile.deviceUnpairSheetOpen &&
 		a.mobile.deviceSheetID == "" {
 		return
@@ -490,6 +493,39 @@ func (a *App) renderMobileDeviceSheets(c *mygoui.Context, snap ViewSnapshot, p *
 	})
 
 	a.renderMobileDirectAddrSheet(c, devID, title, customAddr, p, t)
+}
+
+func (a *App) renderMobilePairConflictSheet(c *mygoui.Context, snap ViewSnapshot) {
+	if !a.mobile.pairConflictSheetOpen && a.pairConflict == nil {
+		return
+	}
+	t := tr(snap.Locale)
+	mt := mobileTR(snap.Locale)
+
+	var body string
+	if cf := a.pairConflict; cf != nil {
+		remoteName := strings.TrimSpace(cf.RemoteHostName)
+		if remoteName == "" {
+			remoteName = "TailChat"
+		}
+		body = fmt.Sprintf(t.PairConflictBodyF, cf.LocalDeviceCount, remoteName, cf.RemoteDeviceCount)
+	}
+
+	mobile.ActionSheet(c, &a.mobile.pairConflictSheetOpen, mobile.ActionSheetOptions{
+		Title:   t.PairConflictTitle,
+		Message: body,
+		Cancel:  mt.Cancel,
+	}, mobile.Action{
+		Label:       t.PairConflictConfirm,
+		Destructive: true,
+		OnTap: func() {
+			a.confirmPairingConflictSwitch()
+		},
+	})
+
+	if !a.mobile.pairConflictSheetOpen && a.pairConflict != nil && !a.joining {
+		a.pairConflict = nil
+	}
 }
 
 func (a *App) renderMobileDirectAddrSheet(c *mygoui.Context, devID, title, customAddr string, p *zenPalette, t uiStrings) {
@@ -674,7 +710,7 @@ func (a *App) renderMobileQRSheet(c *mygoui.Context, snap ViewSnapshot, p *zenPa
 	// Close the mobile QR sheet cleanly when an async pairing join completes without error.
 	tracker := mygoui.Local(c.Root(), mobileQRJoinTrackerKey{a}, func() mobileQRJoinTracker { return mobileQRJoinTracker{} })
 	if tracker != nil {
-		if a.mobile.qrSheetOpen && tracker.wasJoining && !a.joining && a.pairErr == "" {
+		if a.mobile.qrSheetOpen && tracker.wasJoining && !a.joining && (a.pairErr == "" || a.pairConflict != nil) {
 			a.mobile.qrSheetOpen = false
 		}
 		tracker.wasJoining = a.joining

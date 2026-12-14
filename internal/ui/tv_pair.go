@@ -181,6 +181,10 @@ func (a *App) renderTVPair(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) 
 								a.renderTVPairCodeInput(c, snap, p, t)
 							}
 
+							if a.pairConflict != nil {
+								a.renderTVPairConflictCard(c, snap, p, t)
+							}
+
 							if a.pairErr != "" {
 								mygoui.Text(c, a.pairErr).
 									FontSize(14).
@@ -436,7 +440,74 @@ func (a *App) renderTVPairStatusLine(
 // returns true when it consumed Back by closing section-local state (an
 // input being edited, a confirmation, a sub-view); false lets the shell go
 // back to the Messages section.
+func (a *App) renderTVPairConflictCard(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, t uiStrings) {
+	cf := a.pairConflict
+	if cf == nil {
+		return
+	}
+	remoteName := strings.TrimSpace(cf.RemoteHostName)
+	if remoteName == "" {
+		remoteName = "TailChat"
+	}
+	cancelLabel := tvText(snap.Locale, "Cancel", "取消")
+	mygoui.Column(c.Key("tv-pair-conflict")).
+		FillWidth().
+		Padding(12, 14).
+		Gap(8).
+		Radius(tvRadius).
+		Background(p.DangerSoft).
+		Border(2, p.DangerBorder).
+		Children(func() {
+			mygoui.Text(c, t.PairConflictTitle).FontSize(16).Bold().TextColor(p.Danger)
+			mygoui.Text(c, fmt.Sprintf(t.PairConflictBodyF, cf.LocalDeviceCount, remoteName, cf.RemoteDeviceCount)).
+				FontSize(14).
+				TextColor(p.Ink).
+				Wrap()
+			mygoui.Row(c).FillWidth().Gap(12).Children(func() {
+				confirmFocused := a.tv.nav.Item(tvGroupContent, "tv-pair-conflict-confirm", 1, 0, a.confirmPairingConflictSwitch)
+				confirmBtn := mygoui.ButtonBase(c.Key("tv-pair-conflict-confirm-btn")).
+					Height(44).
+					Padding(0, 18).
+					Radius(10).
+					Background(p.DangerSolid).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Cursor(mygoui.CursorPointer).
+					Label(t.PairConflictConfirm).
+					Children(func() {
+						mygoui.Text(c, t.PairConflictConfirm).FontSize(14).FontWeight(600).TextColor(mygoui.Hex("#FFFFFF")).NoWrap()
+					})
+				tvFocusStyle(confirmBtn, p, confirmFocused)
+				if confirmBtn.Clicked() {
+					a.confirmPairingConflictSwitch()
+				}
+
+				cancelFocused := a.tv.nav.Item(tvGroupContent, "tv-pair-conflict-cancel", 1, 1, a.cancelPairingConflict)
+				cancelBtn := mygoui.ButtonBase(c.Key("tv-pair-conflict-cancel-btn")).
+					Height(44).
+					Padding(0, 18).
+					Radius(10).
+					Background(p.Surface).
+					Justify(mygoui.Center).
+					AlignItems(mygoui.Center).
+					Cursor(mygoui.CursorPointer).
+					Label(cancelLabel).
+					Children(func() {
+						mygoui.Text(c, cancelLabel).FontSize(14).FontWeight(600).TextColor(p.Ink).NoWrap()
+					})
+				tvFocusStyle(cancelBtn, p, cancelFocused)
+				if cancelBtn.Clicked() {
+					a.cancelPairingConflict()
+				}
+			})
+		})
+}
+
 func (a *App) tvPairBack() bool {
+	if a.pairConflict != nil {
+		a.cancelPairingConflict()
+		return true
+	}
 	if a.tv.pairInputEditing {
 		a.tv.pairInputEditing = false
 		a.pairErr = ""

@@ -186,6 +186,9 @@ func (s *stubAppAPI) ListDevices(bool) ([]model.Device, error)          { return
 func (s *stubAppAPI) PeerStatuses() []model.PeerConnStatus              { return nil }
 func (s *stubAppAPI) CancelPairing() error                              { return nil }
 func (s *stubAppAPI) JoinWithPairingCode(context.Context, string) error { return nil }
+func (s *stubAppAPI) JoinWithPairingCodeWithOptions(context.Context, string, model.JoinPairingOptions) error {
+	return nil
+}
 func (s *stubAppAPI) RevokeDevice(context.Context, string) error        { return nil }
 func (s *stubAppAPI) CreatePairingCode(context.Context, int) (string, model.PairingToken, error) {
 	return "", model.PairingToken{}, nil

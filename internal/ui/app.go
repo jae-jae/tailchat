@@ -102,6 +102,7 @@ type App struct {
 	asyncMu                     sync.Mutex
 	pendingJoinDone             bool
 	pendingJoinErr              string
+	pendingJoinConflict         *model.PairingGroupConflictError
 	pendingDevicesErr           *string
 	pendingPeerDirectDone       bool
 	pendingPeerDirectDev        string
@@ -147,6 +148,7 @@ type App struct {
 	hasAppliedTheme     bool
 	onAppearanceChanged func(pref string, dark bool)
 
+	pairConflict                *model.PairingGroupConflictError
 	// Mobile-exclusive layout & interactive state (iOS Liquid Glass / Android Frosted).
 	mobile mobileState
 
@@ -393,9 +395,11 @@ func (a *App) drainPendingAsync() {
 	a.asyncMu.Lock()
 	joinDone := a.pendingJoinDone
 	joinErr := a.pendingJoinErr
+	joinConflict := a.pendingJoinConflict
 	if joinDone {
 		a.pendingJoinDone = false
 		a.pendingJoinErr = ""
+		a.pendingJoinConflict = nil
 	}
 	devErr := a.pendingDevicesErr
 	a.pendingDevicesErr = nil
@@ -450,10 +454,16 @@ func (a *App) drainPendingAsync() {
 
 	if joinDone {
 		a.joining = false
-		if joinErr != "" {
+		if joinConflict != nil {
+			a.pairConflict = joinConflict
+			a.mobile.pairConflictSheetOpen = true
+			a.pairErr = ""
+		} else if joinErr != "" {
 			a.pairErr = joinErr
 		} else {
 			a.pairErr = ""
+			a.pairConflict = nil
+			a.mobile.pairConflictSheetOpen = false
 			a.joinCodeInput = ""
 			a.pairOpen = false
 		}
