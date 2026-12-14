@@ -392,7 +392,7 @@ func (a *App) renderMobileChannelAddPill(c *mygoui.Context, ch model.Channel, de
 // sheets it leads to: the direct address editor, unpair confirmation, and
 // dual-group pairing conflict confirmation.
 func (a *App) renderMobileDeviceSheets(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) {
-	a.renderMobilePairConflictSheet(c, snap)
+	a.renderMobilePairConflictSheet(c, snap, p)
 
 	if !a.mobile.deviceSheetOpen && !a.mobile.deviceAddrSheetOpen && !a.mobile.deviceUnpairSheetOpen &&
 		a.mobile.deviceSheetID == "" {
@@ -495,7 +495,7 @@ func (a *App) renderMobileDeviceSheets(c *mygoui.Context, snap ViewSnapshot, p *
 	a.renderMobileDirectAddrSheet(c, devID, title, customAddr, p, t)
 }
 
-func (a *App) renderMobilePairConflictSheet(c *mygoui.Context, snap ViewSnapshot) {
+func (a *App) renderMobilePairConflictSheet(c *mygoui.Context, snap ViewSnapshot, p *zenPalette) {
 	if !a.mobile.pairConflictSheetOpen && a.pairConflict == nil {
 		return
 	}
@@ -511,16 +511,61 @@ func (a *App) renderMobilePairConflictSheet(c *mygoui.Context, snap ViewSnapshot
 		body = fmt.Sprintf(t.PairConflictBodyF, cf.LocalDeviceCount, remoteName, cf.RemoteDeviceCount)
 	}
 
-	mobile.ActionSheet(c, &a.mobile.pairConflictSheetOpen, mobile.ActionSheetOptions{
-		Title:   t.PairConflictTitle,
-		Message: body,
-		Cancel:  mt.Cancel,
-	}, mobile.Action{
-		Label:       t.PairConflictConfirm,
-		Destructive: true,
-		OnTap: func() {
-			a.confirmPairingConflictSwitch()
-		},
+	// Use mobile.Sheet rather than mobile.ActionSheet because Material's ActionSheet
+	// omits Message, which would hide the device counts and warning on Android.
+	mobile.Sheet(c, &a.mobile.pairConflictSheetOpen, mobile.SheetOptions{
+		Detents: []float32{0.42},
+		Label:   t.PairConflictTitle,
+	}, func() {
+		mygoui.Column(c).FillWidth().Padding(8, 20, 24, 20).Gap(14).Children(func() {
+			mygoui.Column(c).FillWidth().Gap(6).Children(func() {
+				mygoui.Text(c, t.PairConflictTitle).FontSize(18).FontWeight(700).TextColor(p.Danger)
+				if body != "" {
+					mygoui.Text(c, body).FontSize(14).TextColor(p.InkSecondary).Wrap().FillWidth()
+				}
+			})
+
+			confirmBtn := mygoui.ButtonBase(c.Key("mobile-btn-pair-conflict-confirm"))
+			confirmBg := p.DangerSolid
+			if confirmBtn.Pressed() {
+				confirmBg = p.Danger
+			}
+			confirmBtn.FillWidth().
+				Height(48).
+				Radius(16).
+				Background(confirmBg).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Cursor(mygoui.CursorPointer).
+				Label(t.PairConflictConfirm).
+				Children(func() {
+					mygoui.Text(c, t.PairConflictConfirm).FontSize(15).FontWeight(600).TextColor(p.SelfBubbleInk).NoWrap()
+				})
+			if confirmBtn.Clicked() {
+				a.confirmPairingConflictSwitch()
+			}
+
+			cancelBtn := mygoui.ButtonBase(c.Key("mobile-btn-pair-conflict-cancel"))
+			cancelBg := p.SurfaceSubtle
+			if cancelBtn.Pressed() {
+				cancelBg = p.InputFill
+			}
+			cancelBtn.FillWidth().
+				Height(46).
+				Radius(16).
+				Background(cancelBg).
+				Border(1, p.BorderStrong).
+				Justify(mygoui.Center).
+				AlignItems(mygoui.Center).
+				Cursor(mygoui.CursorPointer).
+				Label(mt.Cancel).
+				Children(func() {
+					mygoui.Text(c, mt.Cancel).FontSize(15).FontWeight(600).TextColor(p.Ink).NoWrap()
+				})
+			if cancelBtn.Clicked() {
+				a.cancelPairingConflict()
+			}
+		})
 	})
 
 	if !a.mobile.pairConflictSheetOpen && a.pairConflict != nil && !a.joining {
