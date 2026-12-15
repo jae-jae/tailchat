@@ -27,7 +27,7 @@
     "ios": {
       "sources": ["ios/*.swift"],
       "class": "MobileBridgePlugin",
-      "frameworks": ["UIKit", "Foundation", "AVFoundation"],
+      "frameworks": ["UIKit", "Foundation", "AVFoundation", "PhotosUI", "UniformTypeIdentifiers"],
       "entitlements": {
         "com.apple.security.application-groups": ["group.dev.tailchat.shared"]
       }

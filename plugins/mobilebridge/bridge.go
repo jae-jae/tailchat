@@ -25,6 +25,8 @@ var (
 	ErrCameraPermissionDenied = errors.New("mobilebridge: camera permission denied")
 	// ErrScanCancelled indicates the user cancelled or dismissed the QR scanner.
 	ErrScanCancelled = errors.New("mobilebridge: QR scan cancelled")
+	// ErrPickerUnavailable indicates the native camera or photo library picker is unavailable.
+	ErrPickerUnavailable = errors.New("mobilebridge: media picker unavailable on this platform")
 )
 
 const (
@@ -84,6 +86,11 @@ type scanQRCodeReply struct {
 type installAPKReply struct {
 	NeedsPermission bool `json:"needs_permission"`
 	Launched        bool `json:"launched"`
+}
+
+type mediaPickReply struct {
+	Paths     []string `json:"paths"`
+	Cancelled bool     `json:"cancelled"`
 }
 
 // InstallAPK launches Android's system package installer for the verified local APK file.
@@ -165,6 +172,65 @@ func scanQRCodeWith(ctx context.Context, native nativeTransport) (string, error)
 		return "", ErrScanCancelled
 	}
 	return code, nil
+}
+
+// TakePhoto launches the native camera on iOS/Android and returns the captured photo's local path.
+// Returns (nil, nil) if the user cancels without taking a photo.
+func TakePhoto(ctx context.Context) ([]string, error) {
+	return callMediaPickerWith(ctx, mygoNativeAdapter{p: mygo.Native(PluginID)}, "takePhoto")
+}
+
+// PickPhotoLibrary launches the native photo/video library picker (multi-select) on iOS/Android
+// and returns the exported local file paths. Returns (nil, nil) if the user cancels.
+func PickPhotoLibrary(ctx context.Context) ([]string, error) {
+	return callMediaPickerWith(ctx, mygoNativeAdapter{p: mygo.Native(PluginID)}, "pickPhotoLibrary")
+}
+
+func callMediaPickerWith(ctx context.Context, native nativeTransport, method string) ([]string, error) {
+	if native == nil || !native.Available() {
+		return nil, ErrPickerUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var resp mediaPickReply
+	if err := native.Call(ctx, method, nil, &resp); err != nil {
+		if errors.Is(err, errors.ErrUnsupported) {
+			return nil, ErrPickerUnavailable
+		}
+		var nativeErr *mygo.NativeError
+		if errors.As(err, &nativeErr) {
+			switch strings.ToLower(strings.TrimSpace(nativeErr.Code)) {
+			case "unavailable":
+				return nil, ErrPickerUnavailable
+			case "permissiondenied":
+				return nil, ErrCameraPermissionDenied
+			case "cancelled", "canceled":
+				return nil, nil
+			}
+		}
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "cancelled") || strings.Contains(lower, "canceled") {
+			return nil, nil
+		}
+		if strings.Contains(lower, "unavailable") {
+			return nil, ErrPickerUnavailable
+		}
+		if strings.Contains(lower, "permission") && strings.Contains(lower, "denied") {
+			return nil, ErrCameraPermissionDenied
+		}
+		return nil, err
+	}
+	if resp.Cancelled || len(resp.Paths) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(resp.Paths))
+	for _, raw := range resp.Paths {
+		if p := strings.TrimSpace(raw); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // Controller bridges model.AppAPI lifecycle and transfer events with native iOS/Android

@@ -54,8 +54,14 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 	}
 	a.mobile.wasKeyboardOpen = keyboardOpen
 
+	// Dismiss the floating attach popover on Escape / Android Back before any tab navigation.
+	if a.mobile.attachMenuOpen && c.Shortcut(0, mygoui.KeyEscape) {
+		a.mobile.attachMenuOpen = false
+	}
+
 	// Hardware back / Escape on secondary screens returns cleanly to the Transfer stream.
 	if tab != mobileTabTransfer &&
+		!a.mobile.attachMenuOpen &&
 		!a.mobile.channelSheetOpen &&
 		!a.mobile.qrSheetOpen &&
 		!a.mobile.actionSheetOpen &&
@@ -68,6 +74,9 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 		tab = mobileTabTransfer
 	}
 
+	if tab != mobileTabTransfer {
+		a.mobile.attachMenuOpen = false
+	}
 	if tab == mobileTabTransfer {
 		a.mobile.swipeBackOffset = mygoui.Point{}
 		a.mobile.swipeBackTab = mobileTabTransfer
@@ -86,7 +95,10 @@ func (a *App) renderMobileViewForTab(c *mygoui.Context, snap ViewSnapshot, p *ze
 		Size(winW, winH).
 		Background(a.mobileChromeCanvasBg(p)).
 		Children(func() {
-			if tab == mobileTabTransfer {
+			if tab != mobileTabTransfer {
+		a.mobile.attachMenuOpen = false
+	}
+	if tab == mobileTabTransfer {
 				a.renderMobileTransferScreen(c, snap, p, ms, top, bottom, sideInset, keyboardOpen)
 				return
 			}
@@ -195,6 +207,9 @@ func (a *App) renderMobileTransferScreen(
 		a.renderMobileAndroidUpdateBanner(c, snap, p, ms, top, sideInset)
 	}
 	a.renderMobileComposer(c, snap, p, ms, bottom, sideInset, keyboardOpen)
+	if a.mobile.attachMenuOpen {
+		a.renderMobileAttachMenu(c, p, ms, bottom, sideInset, keyboardOpen)
+	}
 }
 
 func (a *App) renderMobileAndroidUpdateBanner(c *mygoui.Context, snap ViewSnapshot, p *zenPalette, ms mobileStrings, top, sideInset float32) {
@@ -1404,7 +1419,7 @@ func (a *App) renderMobileComposer(
 			Cursor(mygoui.CursorPointer).
 			Label(t.AttachFiles)
 		attachBg := mygoui.RGBA(0, 0, 0, 0)
-		if attachBtn.Pressed() {
+		if attachBtn.Pressed() || a.mobile.attachMenuOpen {
 			attachBg = p.TimeChipBg
 		}
 		attachBtn.Background(attachBg).
@@ -1412,8 +1427,7 @@ func (a *App) renderMobileComposer(
 				mygoui.Icon(c, iconPlus).Size(18, 18).TextColor(p.InkSecondary)
 			})
 		if attachBtn.Clicked() {
-			a.mobile.focusedField = ""
-			a.triggerAttachFile()
+			a.mobile.attachMenuOpen = !a.mobile.attachMenuOpen
 		}
 
 		var in mygoui.Element
@@ -1458,7 +1472,114 @@ func (a *App) renderMobileComposer(
 			})
 
 		if (sendBtn.Clicked() || in.Submitted()) && canSend {
+			a.mobile.attachMenuOpen = false
 			a.submitComposer()
+		}
+	})
+}
+
+func (a *App) renderMobileAttachMenu(
+	c *mygoui.Context,
+	p *zenPalette,
+	ms mobileStrings,
+	bottom, sideInset float32,
+	keyboardOpen bool,
+) {
+	composerBottom := max(bottom, 10) + 6
+	if keyboardOpen {
+		composerBottom = bottom + 8
+	}
+	menuBottom := composerBottom + 48 + 10
+
+	// Full-screen transparent backdrop so tapping anywhere outside closes the popover.
+	backdrop := mygoui.ButtonBase(c.Key("mobile-attach-menu-backdrop")).
+		Absolute().
+		Top(0).
+		Left(0).
+		Right(0).
+		Bottom(0).
+		Background(mygoui.RGBA(0, 0, 0, 0))
+	if backdrop.Clicked() {
+		a.mobile.attachMenuOpen = false
+	}
+
+	panel := mygoui.Column(c.Key("mobile-attach-menu-panel")).
+		Absolute().
+		Bottom(menuBottom).
+		Left(sideInset).
+		Width(224).
+		Padding(10, 8).
+		Gap(2).
+		Clip()
+	a.applyMobilePopoverGlass(panel, p, 24)
+
+	type attachOption struct {
+		key     string
+		icon    *mygoui.SVG
+		label   string
+		onClick func()
+	}
+	options := []attachOption{
+		{
+			key:   "mobile-attach-opt-file",
+			icon:  iconFolder,
+			label: ms.AttachChooseFile,
+			onClick: func() {
+				a.mobile.attachMenuOpen = false
+				a.mobile.focusedField = ""
+				a.triggerAttachFile()
+			},
+		},
+		{
+			key:   "mobile-attach-opt-camera",
+			icon:  iconCamera,
+			label: ms.AttachTakePhoto,
+			onClick: func() {
+				a.mobile.attachMenuOpen = false
+				a.mobile.focusedField = ""
+				a.triggerTakePhoto()
+			},
+		},
+		{
+			key:   "mobile-attach-opt-photos",
+			icon:  iconImages,
+			label: ms.AttachPhotoLibrary,
+			onClick: func() {
+				a.mobile.attachMenuOpen = false
+				a.mobile.focusedField = ""
+				a.triggerPickPhotoLibrary()
+			},
+		},
+	}
+
+	panel.Children(func() {
+		for _, opt := range options {
+			btn := mygoui.ButtonBase(c.Key(opt.key))
+			bg := mygoui.RGBA(0, 0, 0, 0)
+			if btn.Pressed() {
+				bg = p.TimeChipBg
+			}
+			btn.FillWidth().
+				Height(46).
+				Padding(0, 16).
+				Gap(14).
+				Radius(16).
+				Background(bg).
+				Justify(mygoui.Start).
+				AlignItems(mygoui.Center).
+				Cursor(mygoui.CursorPointer).
+				Label(opt.label).
+				Children(func() {
+					mygoui.Icon(c, opt.icon).Size(20, 20).TextColor(p.Ink)
+					mygoui.Text(c, opt.label).
+						FontSize(16).
+						FontWeight(500).
+						TextColor(p.Ink).
+						NoWrap()
+				})
+			if btn.Clicked() {
+				opt.onClick()
+			}
 		}
 	})
 }

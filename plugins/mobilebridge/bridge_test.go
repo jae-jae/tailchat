@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"tailchat/internal/model"
 )
 
@@ -26,6 +28,8 @@ type fakeNative struct {
 	installErr   error
 	tvReply      isTVReply
 	tvErr        error
+	mediaReply   mediaPickReply
+	mediaErr     error
 }
 
 func newFakeNative(available bool) *fakeNative {
@@ -77,6 +81,18 @@ func (f *fakeNative) Call(_ context.Context, method string, args, reply any) err
 		}
 		if reply != nil {
 			raw, err := json.Marshal(f.tvReply)
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(raw, reply)
+		}
+	}
+	if method == "takePhoto" || method == "pickPhotoLibrary" {
+		if f.mediaErr != nil {
+			return f.mediaErr
+		}
+		if reply != nil {
+			raw, err := json.Marshal(f.mediaReply)
 			if err != nil {
 				return err
 			}
@@ -631,5 +647,47 @@ func TestShareChannelRoutingAndFallback(t *testing.T) {
 	defer api.mu.Unlock()
 	if api.textLog[4].channelID != "ch-work" || api.fileLog[1].channelID != "ch-work" {
 		t.Fatalf("expected outbox routed to ch-work, got text=%+v file=%+v", api.textLog[4], api.fileLog[1])
+	}
+}
+
+func TestTakePhotoAndPickPhotoLibrary(t *testing.T) {
+	// Unavailable on desktop / when native bridge absent.
+	unavail := newFakeNative(false)
+	if _, err := callMediaPickerWith(context.Background(), unavail, "takePhoto"); !errors.Is(err, ErrPickerUnavailable) {
+		t.Fatalf("expected ErrPickerUnavailable when unavailable, got %v", err)
+	}
+	if _, err := TakePhoto(context.Background()); !errors.Is(err, ErrPickerUnavailable) {
+		t.Fatalf("expected top-level TakePhoto ErrPickerUnavailable on desktop, got %v", err)
+	}
+	if _, err := PickPhotoLibrary(context.Background()); !errors.Is(err, ErrPickerUnavailable) {
+		t.Fatalf("expected top-level PickPhotoLibrary ErrPickerUnavailable on desktop, got %v", err)
+	}
+
+	// TakePhoto success.
+	nat := newFakeNative(true)
+	nat.mediaReply = mediaPickReply{Paths: []string{" /tmp/photo-1.jpg "}}
+	paths, err := callMediaPickerWith(context.Background(), nat, "takePhoto")
+	if err != nil || len(paths) != 1 || paths[0] != "/tmp/photo-1.jpg" {
+		t.Fatalf("takePhoto unexpected result: paths=%v err=%v", paths, err)
+	}
+
+	// PickPhotoLibrary multi-select success.
+	nat.mediaReply = mediaPickReply{Paths: []string{"/tmp/a.heic", "/tmp/b.mov"}}
+	paths, err = callMediaPickerWith(context.Background(), nat, "pickPhotoLibrary")
+	if err != nil || len(paths) != 2 || paths[0] != "/tmp/a.heic" || paths[1] != "/tmp/b.mov" {
+		t.Fatalf("pickPhotoLibrary unexpected result: paths=%v err=%v", paths, err)
+	}
+
+	// Cancel returns (nil, nil) without error.
+	nat.mediaReply = mediaPickReply{Cancelled: true}
+	paths, err = callMediaPickerWith(context.Background(), nat, "pickPhotoLibrary")
+	if err != nil || len(paths) != 0 {
+		t.Fatalf("expected (nil, nil) on cancel, got paths=%v err=%v", paths, err)
+	}
+
+	// Permission denied maps to ErrCameraPermissionDenied.
+	nat.mediaErr = &mygo.NativeError{Code: "PermissionDenied", Message: "Camera permission denied"}
+	if _, err := callMediaPickerWith(context.Background(), nat, "takePhoto"); !errors.Is(err, ErrCameraPermissionDenied) {
+		t.Fatalf("expected ErrCameraPermissionDenied, got %v", err)
 	}
 }

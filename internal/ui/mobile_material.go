@@ -79,6 +79,49 @@ func (a *App) applyMobileChrome(el mygoui.Element, p *zenPalette, radius float32
 		Shadow(0, 4, 16, 0, shadow)
 }
 
+// applyMobilePopoverGlass styles a floating popover menu (such as the composer "+"
+// attachment menu) with elevated translucent Liquid Glass on iOS and frosted glass on Android.
+func (a *App) applyMobilePopoverGlass(el mygoui.Element, p *zenPalette, radius float32) mygoui.Element {
+	dark := p != nil && p.Dark
+	if a.resolvedMobileStyle() == MobileStyleIOSGlass {
+		tint := mygoui.RGBA(255, 255, 255, 0.72)
+		border := mygoui.RGBA(255, 255, 255, 0.55)
+		shadow := mygoui.RGBA(15, 23, 42, 0.14)
+		if dark {
+			tint = mygoui.RGBA(28, 34, 48, 0.76)
+			border = mygoui.RGBA(255, 255, 255, 0.14)
+			shadow = mygoui.RGBA(0, 0, 0, 0.48)
+		}
+		return el.
+			Radius(radius).
+			Material(glass.Glass{
+				Style:       glass.Regular,
+				Tint:        tint,
+				Interactive: false,
+				Clarity:     0.22,
+			}).
+			Border(1, border).
+			Shadow(0, 12, 32, 0, shadow)
+	}
+
+	tint := mygoui.RGBA(255, 255, 255, 0.92)
+	border := mygoui.RGBA(15, 23, 42, 0.08)
+	shadow := mygoui.RGBA(15, 23, 42, 0.16)
+	if dark {
+		tint = mygoui.RGBA(28, 34, 48, 0.92)
+		border = mygoui.RGBA(255, 255, 255, 0.12)
+		shadow = mygoui.RGBA(0, 0, 0, 0.50)
+	}
+	return el.
+		Radius(radius).
+		Material(frostedBlurMaterial{
+			blur: glass.Blur{Radius: 22},
+			tint: tint,
+		}).
+		Border(1, border).
+		Shadow(0, 12, 32, 0, shadow)
+}
+
 // renderMobileScrollEdge draws a smooth progressive canvas fade under the status bar / top
 // navigation bar (or home indicator) so scrolling messages softly fade out before touching the
 // status bar clock, Dynamic Island, or floating controls.

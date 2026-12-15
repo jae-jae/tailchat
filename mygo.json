@@ -35,7 +35,7 @@
       "CFBundleLocalizations": ["en", "zh-Hans", "zh-Hant"],
       "BGTaskSchedulerPermittedIdentifiers": ["dev.tailchat.app.sync"],
       "NSLocalNetworkUsageDescription": "TailChat uses the local network to discover and directly transfer messages and files with paired devices on the same LAN.",
-      "NSCameraUsageDescription": "TailChat uses the camera to scan pairing QR codes from your other devices."
+      "NSCameraUsageDescription": "TailChat uses the camera to scan pairing QR codes and take photos to send to your paired devices."
     }
   },
   "android": {

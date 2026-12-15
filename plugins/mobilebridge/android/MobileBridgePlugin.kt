@@ -12,7 +12,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -24,7 +27,11 @@ import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
 import java.util.Collections
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.WeakHashMap
 
@@ -206,6 +213,14 @@ class MobileBridgePlugin : MyGoPlugin {
 
             "scanQRCode" -> {
                 launchQRScanner(ctx, reply)
+            }
+
+            "takePhoto" -> {
+                launchCameraCapture(ctx, reply)
+            }
+
+            "pickPhotoLibrary" -> {
+                launchPhotoLibraryPicker(ctx, reply)
             }
 
             "isTV" -> {
@@ -485,5 +500,160 @@ class MobileBridgePlugin : MyGoPlugin {
                 reply.failure(PluginFailure("CameraError", err.message ?: err.toString()))
             }
         }
+    }
+
+    private fun launchCameraCapture(ctx: android.content.Context, reply: PluginReply) {
+        if (!ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            reply.failure(PluginFailure("Unavailable", "Camera unavailable on this device"))
+            return
+        }
+        val act = PluginHost.activity
+        if (act == null) {
+            reply.failure(PluginFailure("Unavailable", "No active Activity for camera capture"))
+            return
+        }
+        PluginHost.requestPermissions(arrayOf(Manifest.permission.CAMERA)) { granted ->
+            if (!granted) {
+                reply.failure(PluginFailure("PermissionDenied", "Camera permission denied"))
+                return@requestPermissions
+            }
+            runCatching {
+                val captureDir = File(ctx.cacheDir, "tailchat-capture").apply { mkdirs() }
+                val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                val outFile = File(captureDir, "photo-$ts-${UUID.randomUUID().toString().take(6)}.jpg")
+                val contentUri = FileProvider.getUriForFile(
+                    ctx,
+                    "${ctx.packageName}.mygo.files",
+                    outFile,
+                )
+                val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                    putExtra(MediaStore.EXTRA_OUTPUT, contentUri)
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                PluginHost.startForResult(intent) { resultCode, _ ->
+                    if (resultCode == Activity.RESULT_OK && outFile.isFile && outFile.length() > 0L) {
+                        reply.success(
+                            JSONObject().apply {
+                                put("paths", JSONArray(listOf(outFile.absolutePath)))
+                                put("cancelled", false)
+                            },
+                        )
+                    } else {
+                        runCatching { outFile.delete() }
+                        reply.success(
+                            JSONObject().apply {
+                                put("paths", JSONArray())
+                                put("cancelled", true)
+                            },
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                reply.failure(PluginFailure("CameraError", err.message ?: err.toString()))
+            }
+        }
+    }
+
+    private fun launchPhotoLibraryPicker(ctx: android.content.Context, reply: PluginReply) {
+        if (PluginHost.activity == null) {
+            reply.failure(PluginFailure("Unavailable", "No active Activity for photo library picker"))
+            return
+        }
+        runCatching {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                    putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit())
+                }
+            } else {
+                Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                }
+            }
+            PluginHost.startForResult(intent) { resultCode, data ->
+                if (resultCode != Activity.RESULT_OK || data == null) {
+                    reply.success(
+                        JSONObject().apply {
+                            put("paths", JSONArray())
+                            put("cancelled", true)
+                        },
+                    )
+                    return@startForResult
+                }
+                val uris = ArrayList<Uri>()
+                val clip = data.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                    }
+                } else {
+                    data.data?.let { uris.add(it) }
+                }
+                if (uris.isEmpty()) {
+                    reply.success(
+                        JSONObject().apply {
+                            put("paths", JSONArray())
+                            put("cancelled", true)
+                        },
+                    )
+                    return@startForResult
+                }
+                Thread {
+                    val copied = ArrayList<String>(uris.size)
+                    val batchDir = File(ctx.cacheDir, "tailchat-picker/${UUID.randomUUID()}").apply { mkdirs() }
+                    uris.forEachIndexed { idx, uri ->
+                        copyMediaUriToFile(ctx, uri, batchDir, idx)?.let { copied.add(it) }
+                    }
+                    if (copied.isEmpty()) {
+                        reply.failure(PluginFailure("PickerError", "Failed to read selected media"))
+                    } else {
+                        reply.success(
+                            JSONObject().apply {
+                                put("paths", JSONArray(copied))
+                                put("cancelled", false)
+                            },
+                        )
+                    }
+                }.start()
+            }
+        }.onFailure { err ->
+            reply.failure(PluginFailure("PickerError", err.message ?: err.toString()))
+        }
+    }
+
+    private fun copyMediaUriToFile(
+        ctx: android.content.Context,
+        uri: Uri,
+        batchDir: File,
+        index: Int,
+    ): String? {
+        val resolver = ctx.contentResolver
+        var displayName: String? = null
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (col >= 0) displayName = cursor.getString(col)
+                }
+            }
+        }
+        var safeName = (displayName ?: "").substringAfterLast('/').substringAfterLast('\\').trim()
+        if (safeName.isEmpty() || safeName == "." || safeName == "..") {
+            val mime = resolver.getType(uri)
+            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
+            safeName = "media-${index + 1}.$ext"
+        }
+        val itemDir = File(batchDir, "$index").apply { mkdirs() }
+        val target = File(itemDir, safeName)
+        return runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(target).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            } ?: return null
+            target.absolutePath
+        }.getOrNull()
     }
 }

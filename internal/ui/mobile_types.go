@@ -44,6 +44,8 @@ type mobileState struct {
 	actionSheetOpen bool
 	actionSheetMsg  *model.Message
 
+	attachMenuOpen bool
+
 	clearSheetOpen bool
 
 	// Mobile channel switcher & creator bottom sheet state.
@@ -460,9 +462,15 @@ type mobileStrings struct {
 	UnpairBody            string
 	DirectAddr            string
 	DirectAddrF           string
-	ClearChannelTitleF    string
-	ClearChannelSubF      string
-	ConfirmClearChannelF  string
+	ClearChannelTitleF           string
+	ClearChannelSubF             string
+	ConfirmClearChannelF         string
+	AttachChooseFile             string
+	AttachTakePhoto              string
+	AttachPhotoLibrary           string
+	CameraUnavailableToast       string
+	CameraPermDeniedToast        string
+	PhotoLibraryUnavailableToast string
 }
 
 func mobileTR(loc Locale) mobileStrings {
@@ -541,9 +549,15 @@ func mobileTR(loc Locale) mobileStrings {
 			UnpairBody:            "它会从所有频道中移除，之后需要重新扫码配对。",
 			DirectAddr:            "直连地址",
 			DirectAddrF:           "直连地址：%s",
-			ClearChannelTitleF:    "清空「%s」的记录",
-			ClearChannelSubF:      "清空「%s」的聊天记录（保留本地文件）",
-			ConfirmClearChannelF:  "确认清空「%s」",
+			ClearChannelTitleF:           "清空「%s」的记录",
+			ClearChannelSubF:             "清空「%s」的聊天记录（保留本地文件）",
+			ConfirmClearChannelF:         "确认清空「%s」",
+			AttachChooseFile:             "选择文件",
+			AttachTakePhoto:              "拍照",
+			AttachPhotoLibrary:           "照片图库",
+			CameraUnavailableToast:       "当前设备不支持拍照",
+			CameraPermDeniedToast:        "相机权限被拒绝，请在系统设置中开启",
+			PhotoLibraryUnavailableToast: "当前设备不支持照片图库选择",
 		}
 	}
 	return mobileStrings{
@@ -623,9 +637,15 @@ func mobileTR(loc Locale) mobileStrings {
 		UnpairBody:            "It leaves every channel and has to be paired again by scanning.",
 		DirectAddr:            "Direct address",
 		DirectAddrF:           "Direct address: %s",
-		ClearChannelTitleF:    "Clear \"%s\" History",
-		ClearChannelSubF:      "Clear \"%s\" history (keeps local files)",
-		ConfirmClearChannelF:  "Clear #%s History",
+		ClearChannelTitleF:           "Clear \"%s\" History",
+		ClearChannelSubF:             "Clear \"%s\" history (keeps local files)",
+		ConfirmClearChannelF:         "Clear #%s History",
+		AttachChooseFile:             "Choose File",
+		AttachTakePhoto:              "Take Photo",
+		AttachPhotoLibrary:           "Photo Library",
+		CameraUnavailableToast:       "Camera unavailable on this device",
+		CameraPermDeniedToast:        "Camera permission denied. Enable camera in Settings.",
+		PhotoLibraryUnavailableToast: "Photo library unavailable on this device",
 	}
 }
 

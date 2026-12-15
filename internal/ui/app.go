@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -166,8 +167,10 @@ type App struct {
 	winToggleMaximize  func()
 	winIsMaximized     func() bool
 	winClose           func()
-	openFileDialog     func() ([]string, error)
-	chooseDirDialog    func(defaultDir string) (string, error)
+	openFileDialog         func() ([]string, error)
+	takePhotoDialog        func(context.Context) ([]string, error)
+	pickPhotoLibraryDialog func(context.Context) ([]string, error)
+	chooseDirDialog        func(defaultDir string) (string, error)
 	readClipboardImage func() []byte
 	readClipboardFiles func() ([]string, error)
 	readClipboardText  func() string
@@ -189,8 +192,10 @@ func NewApp(state *State) *App {
 		state:    state,
 		media:    NewMediaCache(nil),
 		audio:    NewAudioController(nil),
-		runAsync:   func(fn func()) { go fn() },
-		scanQRCode: mobilebridge.ScanQRCode,
+		runAsync:               func(fn func()) { go fn() },
+		scanQRCode:             mobilebridge.ScanQRCode,
+		takePhotoDialog:        mobilebridge.TakePhoto,
+		pickPhotoLibraryDialog: mobilebridge.PickPhotoLibrary,
 	}
 	a.openFileDialog = func() ([]string, error) {
 		return mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -2535,6 +2540,51 @@ func (a *App) triggerAttachFile() {
 		paths, err := a.openFileDialog()
 		if err != nil {
 			a.state.SetToast(tr(a.state.Locale()).OpenDialogFailPref+err.Error(), true)
+			return
+		}
+		if len(paths) > 0 {
+			a.sendFilesSync(paths)
+		}
+	})
+}
+
+func (a *App) triggerTakePhoto() {
+	if a.takePhotoDialog == nil {
+		return
+	}
+	a.dispatchAsync(func() {
+		paths, err := a.takePhotoDialog(context.Background())
+		if err != nil {
+			ms := mobileTR(a.state.Locale())
+			switch {
+			case errors.Is(err, mobilebridge.ErrCameraPermissionDenied):
+				a.state.SetToast(ms.CameraPermDeniedToast, true)
+			case errors.Is(err, mobilebridge.ErrPickerUnavailable):
+				a.state.SetToast(ms.CameraUnavailableToast, true)
+			default:
+				a.state.SetToast(tr(a.state.Locale()).OpenDialogFailPref+err.Error(), true)
+			}
+			return
+		}
+		if len(paths) > 0 {
+			a.sendFilesSync(paths)
+		}
+	})
+}
+
+func (a *App) triggerPickPhotoLibrary() {
+	if a.pickPhotoLibraryDialog == nil {
+		return
+	}
+	a.dispatchAsync(func() {
+		paths, err := a.pickPhotoLibraryDialog(context.Background())
+		if err != nil {
+			ms := mobileTR(a.state.Locale())
+			if errors.Is(err, mobilebridge.ErrPickerUnavailable) {
+				a.state.SetToast(ms.PhotoLibraryUnavailableToast, true)
+			} else {
+				a.state.SetToast(tr(a.state.Locale()).OpenDialogFailPref+err.Error(), true)
+			}
 			return
 		}
 		if len(paths) > 0 {

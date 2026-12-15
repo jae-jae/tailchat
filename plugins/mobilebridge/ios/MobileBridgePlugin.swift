@@ -1,6 +1,8 @@
 import AVFoundation
 import Foundation
+import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// MyGo native iOS plugin bridging the shared App Group outbox (populated by
 /// TailChat's pure-Swift ShareExtension) and UIApplication background tasks
@@ -12,6 +14,7 @@ public final class MobileBridgePlugin: MyGoPlugin {
     private var hasActiveTransfers = false
     private var bgTaskID: UIBackgroundTaskIdentifier = .invalid
     private var observers: [NSObjectProtocol] = []
+    private var activeMediaPicker: AnyObject?
 
     public init() {
         let nc = NotificationCenter.default
@@ -69,6 +72,12 @@ public final class MobileBridgePlugin: MyGoPlugin {
 
         case "scanQRCode":
             presentQRScanner(reply: reply)
+
+        case "takePhoto":
+            presentCameraCapture(reply: reply)
+
+        case "pickPhotoLibrary":
+            presentPhotoLibraryPicker(reply: reply)
 
         default:
             reply(.failure(PluginFailure("UnknownMethod", method)))
@@ -630,5 +639,252 @@ private final class QRScannerViewController: UIViewController,
             return false
         }
         return preferred.hasPrefix("zh")
+    }
+}
+
+extension MobileBridgePlugin {
+    fileprivate func presentCameraCapture(reply: @escaping PluginReply) {
+        #if targetEnvironment(simulator)
+        reply(.failure(PluginFailure("Unavailable", "Camera unavailable on iOS Simulator")))
+        return
+        #else
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            reply(.failure(PluginFailure("Unavailable", "Camera unavailable on this device")))
+            return
+        }
+
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            showCameraPicker(reply: reply)
+
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                DispatchQueue.main.async {
+                    guard let self else {
+                        reply(.failure(PluginFailure("Unavailable", "Camera unavailable")))
+                        return
+                    }
+                    if granted {
+                        self.showCameraPicker(reply: reply)
+                    } else {
+                        reply(.failure(PluginFailure("PermissionDenied", "Camera permission denied")))
+                    }
+                }
+            }
+
+        case .denied, .restricted:
+            reply(.failure(PluginFailure("PermissionDenied", "Camera permission denied")))
+
+        @unknown default:
+            reply(.failure(PluginFailure("Unavailable", "Camera unavailable")))
+        }
+        #endif
+    }
+
+    private func showCameraPicker(reply: @escaping PluginReply) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let session = CameraCaptureSession(reply: reply) { [weak self] in
+                self?.activeMediaPicker = nil
+            }
+            self.activeMediaPicker = session
+
+            let picker = UIImagePickerController()
+            picker.sourceType = .camera
+            picker.mediaTypes = [UTType.image.identifier]
+            picker.cameraCaptureMode = .photo
+            picker.delegate = session
+            picker.modalPresentationStyle = .fullScreen
+
+            if let presenter = Self.topMostViewController(),
+               !presenter.isBeingPresented,
+               !presenter.isBeingDismissed {
+                presenter.present(picker, animated: true)
+            } else {
+                PluginHost.present(picker)
+            }
+        }
+    }
+
+    fileprivate func presentPhotoLibraryPicker(reply: @escaping PluginReply) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let session = PhotoLibraryPickerSession(reply: reply) { [weak self] in
+                self?.activeMediaPicker = nil
+            }
+            self.activeMediaPicker = session
+
+            var config = PHPickerConfiguration()
+            config.selectionLimit = 0 // multi-select
+            config.filter = .any(of: [.images, .videos])
+            config.preferredAssetRepresentationMode = .current
+
+            let picker = PHPickerViewController(configuration: config)
+            picker.delegate = session
+            picker.presentationController?.delegate = session
+
+            if let presenter = Self.topMostViewController(),
+               !presenter.isBeingPresented,
+               !presenter.isBeingDismissed {
+                presenter.present(picker, animated: true)
+            } else {
+                PluginHost.present(picker)
+            }
+        }
+    }
+}
+
+private final class CameraCaptureSession: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    private var reply: PluginReply?
+    private let onComplete: () -> Void
+
+    init(reply: @escaping PluginReply, onComplete: @escaping () -> Void) {
+        self.reply = reply
+        self.onComplete = onComplete
+    }
+
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        picker.dismiss(animated: true) { [weak self] in
+            self?.finish(.success(["paths": [String](), "cancelled": true]))
+        }
+    }
+
+    func imagePickerController(
+        _ picker: UIImagePickerController,
+        didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+    ) {
+        let image = (info[.originalImage] as? UIImage)?.normalizedOrientationImage()
+        picker.dismiss(animated: true) { [weak self] in
+            guard let self else { return }
+            guard let image, let jpeg = image.jpegData(compressionQuality: 0.95) else {
+                self.finish(.failure(PluginFailure("CameraError", "Failed to encode captured photo")))
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let fm = FileManager.default
+                    let dir = fm.temporaryDirectory.appendingPathComponent("tailchat-capture", isDirectory: true)
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let df = DateFormatter()
+                    df.locale = Locale(identifier: "en_US_POSIX")
+                    df.dateFormat = "yyyyMMdd-HHmmss"
+                    let name = "photo-\(df.string(from: Date()))-\(UUID().uuidString.prefix(6)).jpg"
+                    let dest = dir.appendingPathComponent(name)
+                    try jpeg.write(to: dest, options: .atomic)
+                    DispatchQueue.main.async {
+                        self.finish(.success(["paths": [dest.path], "cancelled": false]))
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        self.finish(.failure(PluginFailure("CameraError", error.localizedDescription)))
+                    }
+                }
+            }
+        }
+    }
+
+    private func finish(_ result: Result<Any?, PluginFailure>) {
+        guard let r = reply else { return }
+        reply = nil
+        r(result)
+        onComplete()
+    }
+}
+
+private final class PhotoLibraryPickerSession: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    private var reply: PluginReply?
+    private let onComplete: () -> Void
+
+    init(reply: @escaping PluginReply, onComplete: @escaping () -> Void) {
+        self.reply = reply
+        self.onComplete = onComplete
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish(.success(["paths": [String](), "cancelled": true]))
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        if results.isEmpty {
+            finish(.success(["paths": [String](), "cancelled": true]))
+            return
+        }
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var orderedPaths = Array<String?>(repeating: nil, count: results.count)
+        let batchDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tailchat-picker", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
+
+        for (index, item) in results.enumerated() {
+            let provider = item.itemProvider
+            let typeID: String
+            if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                typeID = UTType.movie.identifier
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                typeID = UTType.image.identifier
+            } else if let first = provider.registeredTypeIdentifiers.first {
+                typeID = first
+            } else {
+                continue
+            }
+
+            group.enter()
+            provider.loadFileRepresentation(forTypeIdentifier: typeID) { url, _ in
+                defer { group.leave() }
+                guard let srcURL = url else { return }
+                let fm = FileManager.default
+                let itemDir = batchDir.appendingPathComponent("\(index)", isDirectory: true)
+                try? fm.createDirectory(at: itemDir, withIntermediateDirectories: true)
+                var baseName = srcURL.lastPathComponent
+                if baseName.isEmpty {
+                    let ext = UTType(typeID)?.preferredFilenameExtension ?? "bin"
+                    baseName = "media-\(index + 1).\(ext)"
+                }
+                let destURL = itemDir.appendingPathComponent(baseName)
+                try? fm.removeItem(at: destURL)
+                do {
+                    try fm.copyItem(at: srcURL, to: destURL)
+                    lock.lock()
+                    orderedPaths[index] = destURL.path
+                    lock.unlock()
+                } catch {
+                    // Best effort: skip unreadable asset without aborting other selections.
+                }
+            }
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            let paths = orderedPaths.compactMap { $0 }
+            if paths.isEmpty {
+                self?.finish(.failure(PluginFailure("PickerError", "Failed to load selected photos or videos")))
+            } else {
+                self?.finish(.success(["paths": paths, "cancelled": false]))
+            }
+        }
+    }
+
+    private func finish(_ result: Result<Any?, PluginFailure>) {
+        guard let r = reply else { return }
+        reply = nil
+        r(result)
+        onComplete()
+    }
+}
+
+private extension UIImage {
+    func normalizedOrientationImage() -> UIImage {
+        if imageOrientation == .up {
+            return self
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        return renderer.image { _ in
+            draw(in: CGRect(origin: .zero, size: size))
+        }
     }
 }
