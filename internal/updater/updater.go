@@ -26,6 +26,8 @@ const (
 	DefaultRepo = "jae-jae/tailchat"
 	// DefaultAPIBase is the default GitHub REST API base URL.
 	DefaultAPIBase = "https://api.github.com"
+	// DefaultCDNManifestURL is the primary Cloudflare R2 CDN manifest URL for release checks.
+	DefaultCDNManifestURL = "https://cdn.1team.top/tailchat/latest.json"
 )
 
 // FallbackVersion is used when running an unpackaged binary where mygo.App.Version() is empty.
@@ -112,6 +114,7 @@ func (realNativeBackend) Relaunch()          { mygo.App.Relaunch() }
 type Options struct {
 	Repo           string
 	APIBase        string
+	ManifestURL    string
 	Platform       string
 	APKCacheDir    string
 	HTTPClient     *http.Client
@@ -122,11 +125,12 @@ type Options struct {
 }
 
 // Manager coordinates background and manual update checks via MyGo's native signed updater,
-// automatically falling back to the GitHub Releases API for unpackaged / dev binaries
-// and supporting verified APK download + native installation on Android.
+// preferring the Cloudflare R2 CDN manifest and automatically falling back to the GitHub Releases API
+// for unpackaged / dev binaries and supporting verified APK download + native installation on Android.
 type Manager struct {
 	repo           string
 	apiBase        string
+	manifestURL    string
 	platform       string
 	apkCacheDir    string
 	client         *http.Client
@@ -146,9 +150,14 @@ func NewManager(opts Options) *Manager {
 	if repo == "" {
 		repo = DefaultRepo
 	}
-	apiBase := strings.TrimRight(strings.TrimSpace(opts.APIBase), "/")
+	apiBaseInput := strings.TrimSpace(opts.APIBase)
+	apiBase := strings.TrimRight(apiBaseInput, "/")
 	if apiBase == "" {
 		apiBase = DefaultAPIBase
+	}
+	manifestURL := strings.TrimSpace(opts.ManifestURL)
+	if manifestURL == "" && apiBaseInput == "" {
+		manifestURL = DefaultCDNManifestURL
 	}
 	platform := strings.ToLower(strings.TrimSpace(opts.Platform))
 	if platform == "" {
@@ -174,6 +183,7 @@ func NewManager(opts Options) *Manager {
 	return &Manager{
 		repo:           repo,
 		apiBase:        apiBase,
+		manifestURL:    manifestURL,
 		platform:       platform,
 		apkCacheDir:    strings.TrimSpace(opts.APKCacheDir),
 		client:         client,
@@ -267,25 +277,37 @@ func (m *Manager) Check(ctx context.Context, manual bool) (Status, error) {
 			pending = up
 			if notes == "" && latestVer != "" {
 				notesCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				rel, relErr := m.fetchGitHubReleaseByTag(notesCtx, latestVer, curVer)
-				if relErr == nil && rel == nil {
-					if latest, lErr := m.fetchLatestGitHubRelease(notesCtx, curVer); lErr == nil && latest != nil && CompareSemver(latest.Version, latestVer) == 0 {
-						rel = latest
+				if m.manifestURL != "" {
+					if cdnRel, cdnErr := m.fetchCDNRelease(notesCtx, curVer); cdnErr == nil && cdnRel != nil && CompareSemver(cdnRel.Version, latestVer) == 0 {
+						if cdnRel.Notes != "" {
+							notes = cdnRel.Notes
+						}
+						if cdnRel.URL != "" {
+							releaseURL = cdnRel.URL
+						}
+					}
+				}
+				if notes == "" {
+					rel, relErr := m.fetchGitHubReleaseByTag(notesCtx, latestVer, curVer)
+					if relErr == nil && rel == nil {
+						if latest, lErr := m.fetchLatestGitHubRelease(notesCtx, curVer); lErr == nil && latest != nil && CompareSemver(latest.Version, latestVer) == 0 {
+							rel = latest
+						}
+					}
+					if relErr == nil && rel != nil {
+						if rel.Notes != "" {
+							notes = rel.Notes
+						}
+						if rel.URL != "" {
+							releaseURL = rel.URL
+						}
 					}
 				}
 				cancel()
-				if relErr == nil && rel != nil {
-					if rel.Notes != "" {
-						notes = rel.Notes
-					}
-					if rel.URL != "" {
-						releaseURL = rel.URL
-					}
-				}
 			}
 		}
 	} else {
-		rel, err := m.fetchLatestGitHubRelease(ctx, curVer)
+		rel, err := m.fetchLatestRelease(ctx, curVer)
 		if err != nil {
 			checkErr = err
 		} else if rel != nil && CompareSemver(rel.Version, curVer) > 0 {
@@ -298,13 +320,14 @@ func (m *Manager) Check(ctx context.Context, manual bool) (Status, error) {
 			if m.platform == "android" && m.installAPK != nil && rel.APKDownloadURL != "" {
 				canInstall = true
 				pending = &androidAPKHandle{
-					mgr:           m,
-					version:       rel.Version,
-					notes:         rel.Notes,
-					assetName:     rel.APKAssetName,
-					downloadURL:   rel.APKDownloadURL,
-					expectedSize:  rel.APKSize,
-					sha256SumsURL: rel.SHA256SumsURL,
+					mgr:            m,
+					version:        rel.Version,
+					notes:          rel.Notes,
+					assetName:      rel.APKAssetName,
+					downloadURL:    rel.APKDownloadURL,
+					expectedSize:   rel.APKSize,
+					expectedSHA256: rel.APKSHA256,
+					sha256SumsURL:  rel.SHA256SumsURL,
 				}
 			}
 		}
@@ -428,13 +451,14 @@ func (m *Manager) InstallAndRelaunch(ctx context.Context) error {
 var errInstallPermissionNeeded = errors.New("android install unknown apps permission required")
 
 type androidAPKHandle struct {
-	mgr           *Manager
-	version       string
-	notes         string
-	assetName     string
-	downloadURL   string
-	expectedSize  int64
-	sha256SumsURL string
+	mgr            *Manager
+	version        string
+	notes          string
+	assetName      string
+	downloadURL    string
+	expectedSize   int64
+	expectedSHA256 string
+	sha256SumsURL  string
 }
 
 func (h *androidAPKHandle) Version() string { return h.version }
@@ -449,8 +473,8 @@ func (h *androidAPKHandle) Install(ctx context.Context, progress func(downloaded
 		return fmt.Errorf("create update cache dir: %w", err)
 	}
 
-	var expectedSHA256 string
-	if h.sha256SumsURL != "" {
+	expectedSHA256 := normalizeSHA256Hex(h.expectedSHA256)
+	if expectedSHA256 == "" && h.sha256SumsURL != "" {
 		sum, err := h.mgr.fetchExpectedSHA256(ctx, h.sha256SumsURL, h.assetName)
 		if err != nil {
 			return fmt.Errorf("fetch checksums: %w", err)
@@ -634,16 +658,13 @@ func parseSHA256Sums(body, assetName string) string {
 		if len(fields) < 2 {
 			continue
 		}
-		sum := fields[0]
-		if len(sum) != 64 {
-			continue
-		}
-		if _, err := hex.DecodeString(sum); err != nil {
+		sum := normalizeSHA256Hex(fields[0])
+		if sum == "" {
 			continue
 		}
 		name := strings.TrimPrefix(fields[len(fields)-1], "*")
 		if strings.EqualFold(filepath.Base(name), want) {
-			return strings.ToLower(sum)
+			return sum
 		}
 	}
 	return ""
@@ -681,28 +702,168 @@ func cleanupOldAPKs(dir, keepName string) {
 	}
 }
 
-type githubReleaseInfo struct {
+type releaseInfo struct {
 	Version        string
 	Notes          string
 	URL            string
 	APKAssetName   string
 	APKDownloadURL string
 	APKSize        int64
+	APKSHA256      string
 	SHA256SumsURL  string
 }
 
-func (m *Manager) fetchLatestGitHubRelease(ctx context.Context, curVer string) (*githubReleaseInfo, error) {
+type releaseAsset struct {
+	Name   string
+	URL    string
+	Size   int64
+	SHA256 string
+}
+
+func populateReleaseAssets(info *releaseInfo, assets []releaseAsset) {
+	preferredAPK := strings.ToLower(fmt.Sprintf("tailchat-%s.apk", info.Version))
+	for _, asset := range assets {
+		name := strings.TrimSpace(asset.Name)
+		dlURL := strings.TrimSpace(asset.URL)
+		if name == "" || dlURL == "" {
+			continue
+		}
+		lower := strings.ToLower(name)
+		if lower == "sha256sums.txt" {
+			info.SHA256SumsURL = dlURL
+			continue
+		}
+		if strings.HasSuffix(lower, ".apk") {
+			if info.APKDownloadURL == "" || lower == preferredAPK {
+				info.APKAssetName = name
+				info.APKDownloadURL = dlURL
+				info.APKSize = asset.Size
+				info.APKSHA256 = normalizeSHA256Hex(asset.SHA256)
+			}
+		}
+	}
+}
+
+func normalizeSHA256Hex(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) != 64 {
+		return ""
+	}
+	if _, err := hex.DecodeString(s); err != nil {
+		return ""
+	}
+	return s
+}
+
+func (m *Manager) fetchLatestRelease(ctx context.Context, curVer string) (*releaseInfo, error) {
+	if m.manifestURL != "" {
+		if rel, err := m.fetchCDNRelease(ctx, curVer); err == nil && rel != nil {
+			return rel, nil
+		}
+	}
+	return m.fetchLatestGitHubRelease(ctx, curVer)
+}
+
+func (m *Manager) fetchCDNRelease(ctx context.Context, curVer string) (*releaseInfo, error) {
+	if m.manifestURL == "" {
+		return nil, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.manifestURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "TailChat/"+curVer)
+
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("cdn manifest status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var payload struct {
+		TagName    string `json:"tag_name"`
+		Version    string `json:"version"`
+		Notes      string `json:"notes"`
+		Body       string `json:"body"`
+		HTMLURL    string `json:"html_url"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
+			Name               string `json:"name"`
+			URL                string `json:"url"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+			Size               int64  `json:"size"`
+			SHA256             string `json:"sha256"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+		return nil, err
+	}
+	if payload.Draft || payload.Prerelease {
+		return nil, nil
+	}
+	ver := normalizeVersion(payload.Version)
+	if ver == "" {
+		ver = normalizeVersion(payload.TagName)
+	}
+	if ver == "" {
+		return nil, errors.New("cdn manifest missing version")
+	}
+	tag := strings.TrimSpace(payload.TagName)
+	if tag == "" {
+		tag = "v" + ver
+	}
+	htmlURL := strings.TrimSpace(payload.HTMLURL)
+	if htmlURL == "" {
+		htmlURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", m.repo, tag)
+	}
+	notes := strings.TrimSpace(payload.Notes)
+	if notes == "" {
+		notes = strings.TrimSpace(payload.Body)
+	}
+	info := &releaseInfo{
+		Version: ver,
+		Notes:   notes,
+		URL:     htmlURL,
+	}
+	assets := make([]releaseAsset, 0, len(payload.Assets))
+	for _, asset := range payload.Assets {
+		dlURL := strings.TrimSpace(asset.URL)
+		if dlURL == "" {
+			dlURL = strings.TrimSpace(asset.BrowserDownloadURL)
+		}
+		assets = append(assets, releaseAsset{
+			Name:   asset.Name,
+			URL:    dlURL,
+			Size:   asset.Size,
+			SHA256: asset.SHA256,
+		})
+	}
+	populateReleaseAssets(info, assets)
+	return info, nil
+}
+
+func (m *Manager) fetchLatestGitHubRelease(ctx context.Context, curVer string) (*releaseInfo, error) {
 	url := fmt.Sprintf("%s/repos/%s/releases/latest", m.apiBase, m.repo)
 	return m.fetchGitHubRelease(ctx, url, curVer)
 }
 
-func (m *Manager) fetchGitHubReleaseByTag(ctx context.Context, version, curVer string) (*githubReleaseInfo, error) {
+func (m *Manager) fetchGitHubReleaseByTag(ctx context.Context, version, curVer string) (*releaseInfo, error) {
 	tag := "v" + normalizeVersion(version)
 	url := fmt.Sprintf("%s/repos/%s/releases/tags/%s", m.apiBase, m.repo, tag)
 	return m.fetchGitHubRelease(ctx, url, curVer)
 }
 
-func (m *Manager) fetchGitHubRelease(ctx context.Context, url, curVer string) (*githubReleaseInfo, error) {
+func (m *Manager) fetchGitHubRelease(ctx context.Context, url, curVer string) (*releaseInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -747,31 +908,20 @@ func (m *Manager) fetchGitHubRelease(ctx context.Context, url, curVer string) (*
 	if htmlURL == "" {
 		htmlURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", m.repo, payload.TagName)
 	}
-	info := &githubReleaseInfo{
+	info := &releaseInfo{
 		Version: ver,
 		Notes:   strings.TrimSpace(payload.Body),
 		URL:     htmlURL,
 	}
-	preferredAPK := strings.ToLower(fmt.Sprintf("tailchat-%s.apk", ver))
+	assets := make([]releaseAsset, 0, len(payload.Assets))
 	for _, asset := range payload.Assets {
-		name := strings.TrimSpace(asset.Name)
-		dlURL := strings.TrimSpace(asset.BrowserDownloadURL)
-		if name == "" || dlURL == "" {
-			continue
-		}
-		lower := strings.ToLower(name)
-		if lower == "sha256sums.txt" {
-			info.SHA256SumsURL = dlURL
-			continue
-		}
-		if strings.HasSuffix(lower, ".apk") {
-			if info.APKDownloadURL == "" || lower == preferredAPK {
-				info.APKAssetName = name
-				info.APKDownloadURL = dlURL
-				info.APKSize = asset.Size
-			}
-		}
+		assets = append(assets, releaseAsset{
+			Name: asset.Name,
+			URL:  asset.BrowserDownloadURL,
+			Size: asset.Size,
+		})
 	}
+	populateReleaseAssets(info, assets)
 	return info, nil
 }
 
