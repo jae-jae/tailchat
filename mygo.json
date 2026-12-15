@@ -11,7 +11,7 @@
   "urlSchemes": ["tailchat"],
   "updates": {
     "publicKey": "wzMpEH4OUERcFmRx85DpPScBCO8mydymzTj4j+YrrJQ=",
-    "github": "jae-jae/tailchat"
+    "url": "https://cdn.1team.top/tailchat"
   },
   "macos": {
     "icon": "assets/macos/AppIcon.icns",

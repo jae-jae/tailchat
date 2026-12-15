@@ -452,11 +452,17 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publish GitHub Release
+    name: Publish Release (R2 CDN & GitHub)
     needs: [prepare, build-desktop, build-headless, build-android]
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
       - uses: actions/download-artifact@v8
         with:
           pattern: desktop-*
@@ -481,8 +487,114 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd all-assets
+          rm -f SHA256SUMS.txt
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Generate R2 release manifest (latest.json)
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CDN_BASE_URL: https://cdn.1team.top/tailchat
+        run: |
+          set -euo pipefail
+          if [ ! -f release-notes/release-notes.md ]; then
+            echo "::error::Missing release-notes/release-notes.md"
+            exit 1
+          fi
+          go run ./cmd/release-manifest \
+            -assets-dir all-assets \
+            -tag "$TAG" \
+            -version "$VERSION" \
+            -base-url "$CDN_BASE_URL" \
+            -html-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
+            -notes-file release-notes/release-notes.md \
+            -checksums-file all-assets/SHA256SUMS.txt \
+            -out r2-manifests/latest.json
+          cat r2-manifests/latest.json
+
+      - name: Upload release assets to Cloudflare R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_BUCKET: 1team
+          R2_PREFIX: tailchat
+          CDN_BASE_URL: https://cdn.1team.top/tailchat
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "${R2_ACCOUNT_ID:-}" ]; then
+            echo "::error::Missing required secret: R2_ACCOUNT_ID"
+            exit 1
+          fi
+          if [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
+            echo "::error::Missing required secret: R2_ACCESS_KEY_ID"
+            exit 1
+          fi
+          if [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+            echo "::error::Missing required secret: R2_SECRET_ACCESS_KEY"
+            exit 1
+          fi
+
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          DEST="s3://${R2_BUCKET}/${R2_PREFIX}"
+
+          shopt -s nullglob
+
+          # Phase 1: Upload immutable versioned artifacts first
+          for f in all-assets/*; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f")"
+            case "$base" in
+              update-*.json|SHA256SUMS.txt|latest.json)
+                continue
+                ;;
+            esac
+            echo "Uploading immutable asset to ${CDN_BASE_URL}/${base}..."
+            aws s3 cp "$f" "${DEST}/${base}" \
+              --endpoint-url "$ENDPOINT" \
+              --no-progress \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+          # Phase 2: Upload mutable manifests last for atomic visibility
+          for f in all-assets/update-*.json; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f")"
+            echo "Uploading mutable update manifest to ${CDN_BASE_URL}/${base}..."
+            aws s3 cp "$f" "${DEST}/${base}" \
+              --endpoint-url "$ENDPOINT" \
+              --no-progress \
+              --cache-control "no-cache" \
+              --content-type "application/json; charset=utf-8"
+          done
+
+          if [ ! -f all-assets/SHA256SUMS.txt ]; then
+            echo "::error::Missing all-assets/SHA256SUMS.txt"
+            exit 1
+          fi
+          echo "Uploading mutable checksums to ${CDN_BASE_URL}/SHA256SUMS.txt..."
+          aws s3 cp all-assets/SHA256SUMS.txt "${DEST}/SHA256SUMS.txt" \
+            --endpoint-url "$ENDPOINT" \
+            --no-progress \
+            --cache-control "no-cache" \
+            --content-type "text/plain; charset=utf-8"
+
+          if [ ! -f r2-manifests/latest.json ]; then
+            echo "::error::Missing r2-manifests/latest.json"
+            exit 1
+          fi
+          echo "Uploading mutable release manifest to ${CDN_BASE_URL}/latest.json..."
+          aws s3 cp r2-manifests/latest.json "${DEST}/latest.json" \
+            --endpoint-url "$ENDPOINT" \
+            --no-progress \
+            --cache-control "no-cache" \
+            --content-type "application/json; charset=utf-8"
 
       - name: Create GitHub Release
         env:
