@@ -233,6 +233,13 @@ func (s *Service) Start(ctx context.Context) error {
 		return fmt.Errorf("bootstrap self device: %w", err)
 	}
 
+	s.memberMu.Lock()
+	reconcileErr := s.reconcileDevicesWithGroupEventsLocked()
+	s.memberMu.Unlock()
+	if reconcileErr != nil {
+		log.Printf("syncproto: reconcile devices on startup warning: %v", reconcileErr)
+	}
+
 	if err := s.ensureChannelsInitialized(); err != nil {
 		_ = s.tr.Close(ctx)
 		runCancel()
@@ -1936,6 +1943,7 @@ func (s *Service) adoptGroupCredentialsAndEvents(
 	})
 
 	s.memberMu.Lock()
+	_ = s.reconcileDevicesWithGroupEventsLocked()
 	var chChanged bool
 	var removedOrDeleted []string
 	for _, ev := range chEvents {

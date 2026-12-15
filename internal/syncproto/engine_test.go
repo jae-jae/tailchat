@@ -120,6 +120,13 @@ func (m *memStore) UpsertDevice(dev model.Device) error {
 	return nil
 }
 
+func (m *memStore) DeleteDevice(deviceID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.devices, deviceID)
+	return nil
+}
+
 func (m *memStore) GetDevice(deviceID string) (*model.Device, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

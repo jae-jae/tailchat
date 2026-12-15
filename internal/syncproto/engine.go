@@ -589,6 +589,70 @@ func (s *Service) isDeviceRevokedFromEventsLocked(groupID, targetDeviceID string
 	return hasLatest && latest.Kind == model.MemberEventRevoke
 }
 
+// reconcileDevicesWithGroupEventsLocked removes any non-self device row in the local
+// store that has no add/revoke membership events in the current group (such as zombie
+// devices left over from pre-v1.14.0 group switches) and reconciles each remaining
+// device's Revoked flag against the ordered member_events log. Caller must hold s.memberMu.
+func (s *Service) reconcileDevicesWithGroupEventsLocked() error {
+	id := s.Identity()
+	if id.GroupID == "" {
+		return nil
+	}
+	events, err := s.store.ListMemberEvents()
+	if err != nil {
+		return err
+	}
+	type latestState struct {
+		createdAt int64
+		eventID   string
+		revoked   bool
+	}
+	latestByDev := make(map[string]latestState)
+	for _, ev := range events {
+		if ev.GroupID != id.GroupID {
+			continue
+		}
+		if ev.Kind != model.MemberEventAdd && ev.Kind != model.MemberEventRevoke {
+			continue
+		}
+		cur, ok := latestByDev[ev.TargetDeviceID]
+		if !ok ||
+			ev.CreatedAt > cur.createdAt ||
+			(ev.CreatedAt == cur.createdAt && ev.EventID > cur.eventID) {
+			latestByDev[ev.TargetDeviceID] = latestState{
+				createdAt: ev.CreatedAt,
+				eventID:   ev.EventID,
+				revoked:   ev.Kind == model.MemberEventRevoke,
+			}
+		}
+	}
+
+	devices, err := s.store.ListDevices(true)
+	if err != nil {
+		return err
+	}
+	for _, dev := range devices {
+		if dev.DeviceID == "" || dev.DeviceID == id.DeviceID {
+			continue
+		}
+		st, belongsToGroup := latestByDev[dev.DeviceID]
+		if !belongsToGroup {
+			log.Printf("syncproto: purging orphan foreign-group device %q (%s) not in group %s", dev.Name, dev.DeviceID, id.GroupID)
+			if err := s.store.DeleteDevice(dev.DeviceID); err != nil {
+				return err
+			}
+			continue
+		}
+		if dev.Revoked != st.revoked {
+			dev.Revoked = st.revoked
+			if err := s.store.UpsertDevice(dev); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Service) admitPeerToOwnGroup(
 	ctx context.Context,
 	peerDeviceID, peerDeviceName, peerPlatform string,

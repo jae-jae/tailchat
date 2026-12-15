@@ -30,6 +30,7 @@ type Store interface {
 
 	// Devices & Member Events
 	UpsertDevice(dev Device) error
+	DeleteDevice(deviceID string) error
 	GetDevice(deviceID string) (*Device, error)
 	ListDevices(includeRevoked bool) ([]Device, error)
 	SaveMemberEvent(ev MemberEvent) (inserted bool, err error)

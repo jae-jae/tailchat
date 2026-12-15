@@ -3,10 +3,13 @@ package syncproto_test
 import (
 	"context"
 	"crypto/ed25519"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"tailchat/internal/model"
+	"tailchat/internal/store"
+	"tailchat/internal/syncproto"
 )
 
 // Reproduces clock-skew silent failure: when an existing channel event has a
@@ -338,4 +341,96 @@ func TestNonMemberCannotSeeOrMutateCustomChannel(t *testing.T) {
 		}
 		return false
 	})
+}
+
+// Repro for zombie foreign-group device (e.g., Huawei TV left over from pre-v1.14.0
+// group switch): on startup, any non-self device in the devices table that has NO
+// member_events in the current group must be purged and excluded from channels,
+// while legitimate current-group peers remain intact.
+func TestStartupPurgesOrphanForeignGroupDevicesAndReconcilesChannels(t *testing.T) {
+	ctx := context.Background()
+	net := newMemNetwork()
+	a := newRealStoreTestNode(t, net, "iPhone", 10*1024*1024)
+	b := newRealStoreTestNode(t, net, "Mac", 10*1024*1024)
+
+	code, _, err := a.svc.CreatePairingCode(ctx, 120)
+	if err != nil {
+		t.Fatalf("CreatePairingCode: %v", err)
+	}
+	if err := b.svc.JoinWithPairingCode(ctx, code); err != nil {
+		t.Fatalf("JoinWithPairingCode: %v", err)
+	}
+	idA := a.svc.Identity().DeviceID
+	idB := b.svc.Identity().DeviceID
+	mobileCh, err := a.svc.CreateChannel(ctx, "移动端", []string{idA, idB})
+	if err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+
+	// Inject a pre-v1.14.0 orphan foreign-group device (e.g. Huawei TV) directly into A's DB,
+	// plus a channel member_add event referencing it, with NO member_event in A's current group.
+	orphanTVID := "nodekey:61654b911b32a2fe000000000000000000000000000000000000000000000000"
+	if err := a.store.UpsertDevice(model.Device{
+		DeviceID: orphanTVID,
+		Name:     "华为Vision智慧屏 5",
+		Platform: "android",
+		Revoked:  false,
+		AddedAt:  time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("seed orphan TV device: %v", err)
+	}
+	if err := a.svc.AddChannelMember(ctx, mobileCh.ChannelID, orphanTVID); err != nil {
+		t.Fatalf("seed orphan TV in #移动端: %v", err)
+	}
+	// Verify orphan TV is currently polluting A's device list and #移动端 before restart.
+	if !hasActiveDevice(a.svc, orphanTVID) {
+		t.Fatalf("precondition: expected orphan TV present before restart")
+	}
+
+	// Close and restart A's Service against the SAME SQLite store (simulating app upgrade & relaunch).
+	baseDir := filepath.Dir(a.dlDir)
+	if err := a.svc.Close(ctx); err != nil {
+		t.Fatalf("a.svc.Close: %v", err)
+	}
+	aStore2, err := store.Open(filepath.Join(baseDir, "tailchat.db"))
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	aCAS2, err := store.NewCAS(filepath.Join(baseDir, "cas"))
+	if err != nil {
+		_ = aStore2.Close()
+		t.Fatalf("reopen cas: %v", err)
+	}
+	aTr2 := newMemTransport(net)
+	aSvc2, err := syncproto.NewService(aStore2, aCAS2, aTr2, syncproto.Options{
+		DownloadDir:       a.dlDir,
+		Platform:          "ios",
+		DefaultDeviceName: "iPhone",
+	})
+	if err != nil {
+		t.Fatalf("NewService after restart: %v", err)
+	}
+	if err := aSvc2.Start(ctx); err != nil {
+		t.Fatalf("aSvc2.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = aSvc2.Close(context.Background()) })
+
+	// 1. Orphan TV must be purged from devices (even includeRevoked=true).
+	if dev, _ := aStore2.GetDevice(orphanTVID); dev != nil {
+		t.Fatalf("expected orphan foreign-group TV purged on startup, still got %+v", dev)
+	}
+	// 2. Orphan TV must be gone from default and #移动端 channels.
+	if defCh, _ := aSvc2.GetChannel(model.DefaultChannelID); defCh == nil || defCh.HasMember(orphanTVID) {
+		t.Fatalf("orphan TV must not remain in default channel: %+v", defCh)
+	}
+	if mCh, _ := aSvc2.GetChannel(mobileCh.ChannelID); mCh == nil || mCh.HasMember(orphanTVID) {
+		t.Fatalf("orphan TV must not remain in #移动端 channel: %+v", mCh)
+	}
+	// 3. Legitimate group peer B (Mac) must remain intact in devices and #移动端!
+	if !hasActiveDevice(aSvc2, idB) {
+		t.Fatalf("legitimate group peer Mac must remain active after restart")
+	}
+	if mCh, _ := aSvc2.GetChannel(mobileCh.ChannelID); mCh == nil || !mCh.HasMember(idB) {
+		t.Fatalf("legitimate peer Mac must remain in #移动端 channel: %+v", mCh)
+	}
 }

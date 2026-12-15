@@ -389,6 +389,14 @@ func (s *SQLiteStore) UpsertDevice(dev model.Device) error {
 	return err
 }
 
+func (s *SQLiteStore) DeleteDevice(deviceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.db.Exec(`DELETE FROM devices WHERE device_id = ?`, deviceID)
+	return err
+}
+
 func (s *SQLiteStore) GetDevice(deviceID string) (*model.Device, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
