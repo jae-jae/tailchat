@@ -620,3 +620,45 @@ jobs:
               --title "TailChat ${TAG}" \
               --notes-file release-notes/release-notes.md
           fi
+
+      - name: Prune stale R2 release objects
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_BUCKET: 1team
+          R2_PREFIX: tailchat
+        shell: bash
+        run: |
+          set -euo pipefail
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+
+          echo "Listing existing R2 objects under ${R2_PREFIX}/..."
+          PRUNE_KEYS="$(aws s3api list-objects-v2 \
+            --bucket "$R2_BUCKET" \
+            --prefix "${R2_PREFIX}/" \
+            --endpoint-url "$ENDPOINT" \
+            --query 'Contents[].Key' \
+            --output json | go run ./cmd/r2-prune \
+              -assets-dir all-assets \
+              -prefix "${R2_PREFIX}/" \
+              -keep-prev-archives 3)"
+
+          if [ -z "$PRUNE_KEYS" ]; then
+            echo "No stale R2 objects to prune."
+            exit 0
+          fi
+
+          COUNT=0
+          while IFS= read -r key; do
+            [ -z "$key" ] && continue
+            echo "Pruning stale R2 object s3://${R2_BUCKET}/${key}..."
+            aws s3 rm "s3://${R2_BUCKET}/${key}" \
+              --endpoint-url "$ENDPOINT" \
+              --only-show-errors
+            COUNT=$((COUNT + 1))
+          done <<< "$PRUNE_KEYS"
+          echo "Pruned ${COUNT} stale R2 object(s)."
