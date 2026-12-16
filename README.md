@@ -119,3 +119,5 @@ TailChat draws its native UI with [MyGo](https://github.com/egoist/mygo) and con
 ## License
 
 [MIT](LICENSE) © 2026 [jae-jae](https://github.com/jae-jae)
+
+This project proudly supports and recognizes the [LINUX DO community](https://linux.do).

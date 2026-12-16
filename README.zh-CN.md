@@ -119,3 +119,5 @@ TailChat 用 [MyGo](https://github.com/egoist/mygo) 绘制原生界面，通过 
 ## License
 
 [MIT](LICENSE) © 2026 [jae-jae](https://github.com/jae-jae)
+
+本项目认可并支持 [LINUX DO 社区](https://linux.do)。
