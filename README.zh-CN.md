@@ -40,7 +40,7 @@ TailChat 把你自己的所有设备连成一个私人小群，在里面发什�
 - **快，在哪都能连**：同一 Wi‑Fi 下设备直连，速度最快；不在同一网络也能自动连上。全程端到端加密。
 - **一条消息流，所有设备同步**：文字发出即到；可以按频道分开（比如「工作」「家里」），历史消息随时搜索。
 - **电视大屏版**：手机里的照片和视频直接在电视上全屏看，用遥控器就能操作。详见 [安卓 TV 版](#安卓-tv-版)。
-- **NAS 常驻（可选）**：在 NAS 或小主机上常驻一个节点，发文件的设备关机了，其他设备照样能取到文件。
+- **NAS 常驻（可选）**：在 NAS 或小主机上常驻一个节点，发文件的设备关机了，其他设备照样能取到文件。详见 [Docker Compose 部署（NAS / 服务器）](#docker-compose-部署nas--服务器)。
 - **AI 直接发到手机（桌面版）**：Claude Code、Cursor 等 AI 工具做完事，可以把结果和文件直接推到你手机上。详见 [AI 集成](#ai-集成桌面端)。
 
 ## 界面预览
@@ -91,7 +91,7 @@ TailChat 把你自己的所有设备连成一个私人小群，在里面发什�
 | **macOS** | [`.dmg`](https://github.com/jae-jae/tailchat/releases/latest) |
 | **Windows** | [`-setup.exe`](https://github.com/jae-jae/tailchat/releases/latest) |
 | **Linux** | [`.deb` / `.rpm` / `.tar.gz`](https://github.com/jae-jae/tailchat/releases/latest) |
-| **NAS / 服务器** | [`tailchat-headless`](https://github.com/jae-jae/tailchat/releases/latest) |
+| **NAS / 服务器** | [Docker（`ghcr.io/jae-jae/tailchat`）](#docker-compose-部署nas--服务器) · [`tailchat-headless`](https://github.com/jae-jae/tailchat/releases/latest) |
 
 **开始使用**：在第一台设备上点「配对」显示二维码，用另一台设备扫一下，就连上了。之后再加设备，扫任意一台已连上的设备即可。
 
@@ -102,6 +102,41 @@ TailChat 把你自己的所有设备连成一个私人小群，在里面发什�
 - **MCP**：在「设置 → AI」一键复制 MCP 配置，粘贴到 Claude Code、Cursor、Claude Desktop 等工具里。
 - **命令行**：`tailchat send "构建完成"`，或 `tailchat send -f ./report.pdf`。
 - **Agent Skill**：`npx skills add jae-jae/tailchat --skill tailchat-send`。
+
+## Docker Compose 部署（NAS / 服务器）
+
+可以使用发布到 GitHub Container Registry 的多架构镜像 `ghcr.io/jae-jae/tailchat:latest`（支持 `linux/amd64`、`linux/arm64`），在 NAS、树莓派或 Linux 服务器上快速部署常驻缓存节点。
+
+保存为 `docker-compose.yml`（仓库根目录已附带同名文件）：
+
+```yaml
+services:
+  tailchat:
+    image: ghcr.io/jae-jae/tailchat:latest
+    container_name: tailchat-headless
+    restart: unless-stopped
+    # Linux / NAS 推荐开启，支持局域网满速直连；
+    # macOS / Windows Docker Desktop 请删除这一行。
+    network_mode: host
+    volumes:
+      - ./data:/data
+    command:
+      - -name=HomeNAS
+      - -auto-download-mb=200
+```
+
+首次部署与配对：
+
+```bash
+# 1. 使用其他设备生成的配对码加入现有设备群
+#    （看到日志打印 "joined group ... successfully" 后按 Ctrl+C 退出）
+docker compose run --rm tailchat -name=HomeNAS -join="tailchat-pair://..."
+
+# 2. 以后台常驻模式启动
+docker compose up -d
+```
+
+如果想从服务端直接发起一个新设备群，把 `-join="..."` 换成 `-pair`，即可在终端打印一次性配对码供其他设备加入。
 
 ## 从源码构建
 

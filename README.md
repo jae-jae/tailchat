@@ -40,7 +40,7 @@ TailChat links all your own devices into one private group. Whatever you send th
 - **Fast, from anywhere**: devices on the same Wi‑Fi connect directly for full speed, and they still find each other on different networks. End-to-end encrypted.
 - **One timeline on every device**: text arrives instantly; split topics into channels (say, "Work" and "Home") and search your history anytime.
 - **Big-screen TV app**: watch your phone's photos and videos fullscreen on the TV, all with the remote. See [Android TV](#android-tv).
-- **Always-on NAS (optional)**: run a node on a NAS or mini PC so files stay available even when the device that sent them is off.
+- **Always-on NAS (optional)**: run a node on a NAS or mini PC so files stay available even when the device that sent them is off. See [Docker Compose (NAS / server)](#docker-compose-nas--server).
 - **AI sends to your phone (desktop)**: let Claude Code, Cursor, and other AI tools push results and files straight to your phone. See [AI integration](#ai-integration-desktop).
 
 ## Screenshots
@@ -91,7 +91,7 @@ The same Android app turns into a TV interface built for the remote when you ins
 | **macOS** | [`.dmg`](https://github.com/jae-jae/tailchat/releases/latest) |
 | **Windows** | [`-setup.exe`](https://github.com/jae-jae/tailchat/releases/latest) |
 | **Linux** | [`.deb` / `.rpm` / `.tar.gz`](https://github.com/jae-jae/tailchat/releases/latest) |
-| **NAS / server** | [`tailchat-headless`](https://github.com/jae-jae/tailchat/releases/latest) |
+| **NAS / server** | [Docker (`ghcr.io/jae-jae/tailchat`)](#docker-compose-nas--server) · [`tailchat-headless`](https://github.com/jae-jae/tailchat/releases/latest) |
 
 **Getting started**: tap **Pair** on your first device to show a QR code, then scan it from the second one. To add more devices later, scan the code from any device that's already connected.
 
@@ -102,6 +102,41 @@ Turn on the local AI service in **Settings → AI** on the desktop app, and AI t
 - **MCP**: copy the MCP config from **Settings → AI** into Claude Code, Cursor, Claude Desktop, and similar tools.
 - **CLI**: `tailchat send "Build ready"` or `tailchat send -f ./report.pdf`.
 - **Agent Skill**: `npx skills add jae-jae/tailchat --skill tailchat-send`.
+
+## Docker Compose (NAS / server)
+
+Run an always-on headless node on a NAS, Raspberry Pi, or Linux server using the multi-arch image (`linux/amd64`, `linux/arm64`) published to GitHub Container Registry (`ghcr.io/jae-jae/tailchat:latest`).
+
+Save this as `docker-compose.yml` (also included at the root of this repo):
+
+```yaml
+services:
+  tailchat:
+    image: ghcr.io/jae-jae/tailchat:latest
+    container_name: tailchat-headless
+    restart: unless-stopped
+    # Recommended on Linux / NAS for full-speed LAN direct transfers.
+    # Remove this line on macOS / Windows Docker Desktop.
+    network_mode: host
+    volumes:
+      - ./data:/data
+    command:
+      - -name=HomeNAS
+      - -auto-download-mb=200
+```
+
+First-time setup:
+
+```bash
+# 1. Join your existing device group with a pairing code from another device
+#    (press Ctrl+C after the log prints "joined group ... successfully")
+docker compose run --rm tailchat -name=HomeNAS -join="tailchat-pair://..."
+
+# 2. Start the node in the background
+docker compose up -d
+```
+
+To bootstrap a brand-new group from the server instead, replace `-join="..."` with `-pair` to print a one-time pairing code.
 
 ## Build from source
 

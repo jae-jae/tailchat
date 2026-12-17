@@ -1,0 +1,13 @@
+services:
+  tailchat:
+    image: ghcr.io/jae-jae/tailchat:latest
+    container_name: tailchat-headless
+    restart: unless-stopped
+    # Recommended on Linux / NAS for full-speed LAN direct transfers.
+    # Remove this line on macOS / Windows Docker Desktop.
+    network_mode: host
+    volumes:
+      - ./data:/data
+    command:
+      - -name=HomeNAS
+      - -auto-download-mb=200
